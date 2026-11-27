@@ -53,18 +53,79 @@ bool is_in_grid(ll i, ll j, ll h, ll w) { return 0 <= i && i < h && 0 <= j && j 
 void yes_no(bool ok) { cout << (ok ? "Yes" : "No") << '\n'; }
 void YES_NO(bool ok) { cout << (ok ? "YES" : "NO") << '\n'; }
 
+/* 解説あり */
 int main() {
     ios::sync_with_stdio(false);
     cin.tie(nullptr);
 
     int n;
     cin >> n;
-    // 1~x(x<=n)で1以下となる最大のxを探す（1個ずつ探すと2N回で終わらないから、二分探索？）
-    // 1~xまでは1以下が各組が1以下、2~yでyはx<y<=nで二分探索、そのようにminを1つずつあげてyがnになるまで再帰的に行う
-    // 回数は、元々出ていた組はカウントしないようにする、新しく増えたものと今までのやつ、新しく増えたもの同士の組み合わせの2つ
-    int k = 1, l = 2, m = n;
-    while (l <= n) {
-        int i = k, j = l + (m - l) / 2;
+    int l = 1, r = 2, ans = 0;
+    string s;
+
+    while (r <= n) {
+        cout << "? " << l << " " << r << endl;
+        cin >> s;
+        if (s == "Yes") {
+            r++;
+        } else {
+            ans += (r - l - 1);
+            l++;
+            if (l == r) r++;
+        }
     }
+    while (l < n) {
+        ans += (r - l - 1);
+        l++;
+    }
+
+    cout << "! " << ans << endl;
+
     return 0;
 }
+
+/* 自力（re,wa） */
+
+// ll nCk(int n, int k) {
+//     ll x = 1;  // n!の初期値
+//     ll y = 1;  // (n-k)!の初期値
+//     ll z = 1;  // k!の初期値
+
+//     rep(i, n) x *= n - i;          // n!を計算
+//     rep(i, n - k) y *= n - k - i;  // (n-k)!を計算
+//     rep(i, k) z *= k - i;          // k!を計算
+
+//     return (x / (y * z));  // 定義通りに計算
+// }
+
+// int main() {
+//     ios::sync_with_stdio(false);
+//     cin.tie(nullptr);
+
+//     int n;
+//     cin >> n;
+//     // 1~x(x<=n)で1以下となる最大のxを探す（1個ずつ探すと2N回で終わらないから、二分探索？）
+//     // 1~xまでは1以下が各組が1以下、2~yでyはx<y<=nで二分探索、そのようにminを1つずつあげてyがnになるまで再帰的に行う
+//     // 回数は、元々出ていた組はカウントしないようにする、新しく増えたものと今までのやつ、新しく増えたもの同士の組み合わせの2つ
+//     int countedNum = 0;
+//     ll cnt = 0;
+//     rep(k, 1, n) {
+//         int ok = k, ng = n + 1;
+//         while (ng - ok > 1) {
+//             int i = k, j = min((ok + ng) / 2, n);
+//             cout << "? " << i << " " << j << endl;
+//             string result;
+//             cin >> result;
+//             if (result == "Yes") {
+//                 ok = j;
+//             } else {
+//                 ng = j;
+//             }
+//         }
+//         cnt += nCk(ok - countedNum, 2);
+//         cnt += (ok - countedNum) * (countedNum - k + 1);
+//         countedNum = ok;
+//     }
+//     cout << "! " << cnt << endl;
+//     return 0;
+// }
