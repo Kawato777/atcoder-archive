@@ -47,3 +47,21 @@ export const buildContestId = (kindId: string, value: string): ContestIdResult =
 
 export const canCreateForContest = (kindId: string): boolean =>
   CONTEST_KINDS.some((k) => k.id === kindId && k.input === "series");
+
+/** contest/ の解答に対応する過去問（scripts/new <contestId> <label> で practice/ に取得するもの） */
+export type PracticeTask = {
+  readonly contestId: string; // abc486
+  readonly label: string; // D
+  readonly dir: string; // practice/ABC/486/D（リポジトリ相対、"/" 区切り）
+};
+
+/**
+ * "contest/ABC/486/D.cpp" -> { contestId: "abc486", label: "D", dir: "practice/ABC/486/D" }
+ * D.brute.cpp などの補助ファイルや、contest/ 以外は undefined
+ */
+export const practiceTaskOf = (target: string): PracticeTask | undefined => {
+  const m = /^contest\/(ABC|ARC|AGC|AHC)\/(\d+)\/([A-Za-z0-9]+)\.cpp$/.exec(target);
+  if (m === null || m[1] === undefined || m[2] === undefined || m[3] === undefined) return undefined;
+  const label = m[3].toUpperCase();
+  return { contestId: `${m[1].toLowerCase()}${m[2]}`, label, dir: `practice/${m[1]}/${m[2]}/${label}` };
+};

@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { type ReviewRun, startReview } from "./claudeReview";
+import { type PracticeTask, practiceTaskOf } from "./contestKind";
 import { type PanelAction, type PreviewContentProvider, ReviewPanel } from "./reviewPanel";
 import type { ModeManager } from "./mode";
 import { findRepoRoot, run } from "./process";
@@ -90,6 +91,8 @@ export class NoteViewProvider implements vscode.WebviewViewProvider, vscode.Disp
   private readonly modeSubscription: vscode.Disposable;
   /** 実行中の claude -p（1 つだけ） */
   private review: ReviewRun | undefined;
+  /** 添削前の問題のインポート中にキャンセルされたか（claude -p の起動前に止める） */
+  private cancelRequested = false;
 
   constructor(
     private readonly preview: PreviewContentProvider,
@@ -101,7 +104,7 @@ export class NoteViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     this.subscription = vscode.window.onDidChangeActiveTextEditor((e) => this.track(e));
     this.modeSubscription = modes.onDidChange((mode) => {
       // 本番モードに入ったら実行中の添削も止める
-      if (mode === "contest") this.review?.cancel();
+      if (mode === "contest") this.cancelClaude();
       this.post();
     });
   }
@@ -109,6 +112,11 @@ export class NoteViewProvider implements vscode.WebviewViewProvider, vscode.Disp
   dispose(): void {
     this.subscription.dispose();
     this.modeSubscription.dispose();
+    this.cancelClaude();
+  }
+
+  private cancelClaude(): void {
+    if (this.state.claude !== undefined) this.cancelRequested = true;
     this.review?.cancel();
   }
 
@@ -124,7 +132,7 @@ export class NoteViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       if (m.type === "openNote") void this.openNote();
       else if (m.type === "applyClaude") void this.applyClaude();
       else if (m.type === "reviewClaude") void this.reviewClaude();
-      else this.review?.cancel();
+      else this.cancelClaude();
     });
     view.onDidChangeVisibility(() => {
       this.post();
@@ -247,7 +255,7 @@ export class NoteViewProvider implements vscode.WebviewViewProvider, vscode.Disp
   /** 今開いている解答を Claude Code（claude -p）で添削し、結果を Markdown のパネルと note.md の差分で見せる */
   private async reviewClaude(): Promise<void> {
     const { file, note } = this.state;
-    if (file === undefined || note === undefined || this.review !== undefined) return;
+    if (file === undefined || note === undefined || this.state.claude !== undefined) return;
     const root = findRepoRoot();
     if (root === undefined) {
       this.setState({ error: "scripts/note があるフォルダを開いてください" });
@@ -272,7 +280,18 @@ export class NoteViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     const model = config.get<string>("model", "sonnet");
     const timeoutSec = Math.max(30, config.get<number>("timeoutSec", 300));
     this.output.appendLine(`\n=== ${new Date().toLocaleString()} ${target}（${model}） ===`);
-    this.setState({ error: undefined, claude: { label: target, steps: ["Claude Code を起動中"] } });
+    this.cancelRequested = false;
+    this.setState({ error: undefined, claude: { label: target, steps: [] } });
+
+    // 本番の解答なら、同じ問題を過去問として practice/ に取得しておく（問題 URL 付きの main.cpp とサンプル。添削のテストにも使われる）
+    const task = isContest ? practiceTaskOf(target) : undefined;
+    if (task !== undefined) await this.importPractice(root, task);
+    if (this.cancelRequested) {
+      this.output.appendLine("[cancel] インポート中にキャンセルされました");
+      this.setState({ claude: undefined });
+      return;
+    }
+    this.pushStep("Claude Code を起動中");
 
     const review = startReview({
       command,
@@ -325,6 +344,30 @@ export class NoteViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         else void this.applyBlock(root, file, outcome.block, action === "applyOverwrite", panel);
       },
     );
+  }
+
+  /**
+   * scripts/new <contestId> <label> で practice/ に取得する。取得済みなら通信しない。
+   * 失敗しても添削は続ける（Claude は問題ページを自分で取得できる）ので、警告だけ出す
+   */
+  private async importPractice(root: string, task: PracticeTask): Promise<void> {
+    const dir = path.join(root, ...task.dir.split("/"));
+    if (existsSync(path.join(dir, "main.cpp")) && existsSync(path.join(dir, "test"))) {
+      this.pushStep(`取得済み: ${task.dir}`);
+      return;
+    }
+    this.pushStep(`問題をインポート中（${task.contestId} ${task.label}）`);
+    const result = await run(path.join(root, "scripts", "new"), [task.contestId, task.label], root);
+    this.output.appendLine(`$ scripts/new ${task.contestId} ${task.label}\n${(result.stdout + result.stderr).trimEnd()}`);
+    if (result.code === 0) {
+      this.pushStep(`インポートしました: ${task.dir}`);
+      return;
+    }
+    const reason = result.stderr.trim().split("\n")[0] || `終了コード ${result.code}`;
+    this.pushStep("インポートに失敗（添削は続けます）");
+    void vscode.window.showWarningMessage(`問題のインポートに失敗しました（添削は続けます）: ${reason}`, "出力を表示").then((choice) => {
+      if (choice === "出力を表示") this.output.show(true);
+    });
   }
 
   /** パネルの［適用］［上書きして適用］: scripts/note --apply で取り込み、note.md を開く */
