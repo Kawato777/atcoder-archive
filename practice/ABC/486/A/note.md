@@ -1,6 +1,6 @@
 ---
 url: https://atcoder.jp/contests/abc486/tasks/abc486_a
-status: 自力AC              # 本番AC / 自力AC / 解説AC / 未AC
+status: 本番AC              # 本番AC / 自力AC / 解説AC / 未AC
 tags: [実装, 文字列]  # 大分類と具体的な手法を両方（例: [DP, 桁DP]）
 time: O(N)            # 時間計算量 例: O(N log N)
 space: O(N)           # 空間計算量 例: O(N)
