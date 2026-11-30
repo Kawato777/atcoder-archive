@@ -1,5 +1,5 @@
 ---
-status: 未AC              # 本番AC / 自力AC / 解説AC / 未AC
+status: 自力AC              # 本番AC / 自力AC / 解説AC / 未AC
 tags: [DP, ナップサックDP] # 大分類と具体的な手法を両方（例: [DP, 桁DP]）
 time: O(N^2)          # 時間計算量 例: O(N log N)
 space: O(N)           # 空間計算量 例: O(N)
@@ -130,3 +130,61 @@ N=6000 のランダム入力で 0.03 秒、N≤8 のランダム 1500 ケース�
   - `DP` タグの過去ノートは `practice/ABS/ABC049C/note.md`（解説AC）の1件だけです。
   - 記録上は **未定着** なので、`review: true` のままが妥当です。
 - 「全探索を状態でまとめて DP にする」変換を、自力で通した記録はありません。
+
+## Claude による添削・解説（AI生成）
+<!-- 2026-12-01 Claude が生成。AI 生成の節より上は本人が書いている -->
+対象: [main.cpp](main.cpp)
+
+### 判定
+正しいと判断します（コードを追って確認）。`scripts/test` は実行が許可されなかったため未実行で AC 数はありません。サンプル1・2は手計算でそれぞれ 11001 と -1 になり一致し、`hack-000`（期待出力なし）は -1 になります。
+
+### 添削
+WA・オーバーフロー・TLE になる点は指摘なしです。
+
+- **添字**: `hps[j]` は j 体倒した状態（レベル j+1）です。遷移元のレベルは j なので、条件 `battle.first <= j` は正しいです。
+- **更新順**: `j` が降順なので、同じモンスターを二重に使いません。参照する `hps[j - 1]` は常に到達済みで、N=1 でも範囲外参照はありません。
+- **型と計算量**: 合計は最大 6×10^12 で `ll` に収まります。内側ループは合計で約 1.8×10^7 回以下です。
+
+以下は簡潔化の提案です。
+
+1. **遷移部分（68〜75行目）**: ループ中は `maxlevel <= n - 1` なので `min` は不要です。`if` に入れば `maxlevel` は必ず1回だけ増えるので、ループの外に出せます。
+
+```diff
+-        auto battle = battles[i];
+-        if (maxlevel >= battle.first) {
+-            for (int j = min(maxlevel, n - 1); battle.first <= j; j--) {
+-                chmin(hps[j], hps[j - 1] + battle.second);
+-                if (j == maxlevel)
+-                    maxlevel++;
+-            }
+-        }
++        const auto [l, p] = battles[i];
++        if (l > maxlevel) continue;
++        for (int j = maxlevel; l <= j; j--) chmin(hps[j], hps[j - 1] + p);
++        maxlevel++;
+```
+
+2. **答えの取り出し（77〜85行目）**: 到達できる範囲では `hps[j]` は j について単調非減少です。j+1 体倒す選び方から最後の1体を外すと、消費がより小さい j 体の選び方になるためです。したがって、条件を満たす最小のレベル `L_N` だけを見れば足ります。末尾の改行も付けられます。
+
+```diff
+-        ll ans = infl;
+-        rep(i, battles[n - 1].first - 1, min(maxlevel, n)) {
+-            chmin(ans, hps[i] + battles[n - 1].second);
+-        }
+-        cout << ans;
++        const auto [l, p] = battles[n - 1];
++        cout << hps[l - 1] + p << '\n';
+```
+
+### 解説
+- **着眼点**: 先の戦闘に影響する状態は現在のレベル（倒した数+1）だけです。`L_i` が 10^9 まであっても、レベルは高々 N です。
+- **想定解**: 「レベルごとの最小消費体力」を持つ DP です。各モンスターで戦わないか、レベルが足りれば戦うかを遷移し、最後に N 体目を必ず倒します。時間は O(N^2) です。
+- **本人の解法との比較**: 想定解と同じ DP です。公式解説は2次元の表で説明していますが、本解は降順更新で1次元にしていて、空間が O(N) で済む分だけ有利です。到達可能な上限を `maxlevel` で管理しているので、未到達の値への加算もありません。
+- **別解**: 引数を「何体目か」と「レベル」にしたメモ化再帰でも O(N^2) です。
+
+### 過去ノートとの照合
+`scripts/note --history` も実行していないため、`practice/` の各 `note.md` の frontmatter を検索して照合しました。
+
+- `DP` タグは `practice/DP/A/note.md` と `practice/DP/B/note.md` が自力AC、`practice/ABS/ABC049C/note.md`（https://atcoder.jp/contests/abs/tasks/arc065_a ）が解説ACです。基本の DP は記録上 **既習** です。
+- `ナップサックDP` は対象以外のノートに見当たらず、タグ上は **記録上は初出** です。降順更新による「選ぶ／選ばない」の DP を定着させるため、`review: true` を勧めます。
+- `ナップサックDP` は語彙にないタグです。増やしたくなければ `DP` だけにする案もあります。
