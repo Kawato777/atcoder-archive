@@ -61,29 +61,22 @@ int main() {
     cin >> n;
     string S;
     cin >> S;
-    vector<int> calc(n);
+    vector<int> calc(n + 1, 0);
     rep(i, n) {
         if (S[i] == 'o') {
-            if (i == 0) {
-                calc[i] = 1;
-            } else {
-                calc[i] = calc[i - 1] + 1;
-            }
+            calc[i + 1] = calc[i] + 1;
         } else {
-            if (i == 0) {
-                calc[i] = 0;
-            } else {
-                calc[i] = calc[i - 1];
-            }
+            calc[i + 1] = calc[i];
         }
     }
     rep(i, n) {
-        int atari = calc[i], ans = i + 1;
-        rep(j, i + 1, n) {
+        int atari = calc[i + 1] - calc[0], ans = i + 1;
+        for (int l = i; l < n;) {  // lは加算無視でいける最大の場所を辞書的な番号で表したもの
+            ans = min(ans + atari, n);
+            atari = calc[min(l + atari + 1, n)] - calc[l + 1];
+            if (ans == n) break;
             if (atari > 0) {
-                atari--;
-                if (S[j] == 'o') atari++;
-                ans++;
+                l = min(ans - 1, n - 1);
             } else {
                 break;
             }
