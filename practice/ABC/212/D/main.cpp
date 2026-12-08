@@ -59,8 +59,23 @@ int main() {
 
     int q;
     cin >> q;
-    map<ll, int> bag;
+    priority_queue<ll, vector<ll>, greater<ll>> bag;
+    ll sum = 0;
     rep(i, q) {
+        int p;
+        cin >> p;
+        if (p == 1) {
+            ll x;
+            cin >> x;
+            bag.push(x - sum);
+        } else if (p == 2) {
+            ll x;
+            cin >> x;
+            sum += x;
+        } else {
+            cout << bag.top() + sum << "\n";
+            bag.pop();
+        }
     }
 
     return 0;
