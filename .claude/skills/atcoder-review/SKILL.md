@@ -31,7 +31,10 @@ VS Code 拡張の「🤖 Claude で添削」から `claude -p` で起動され�
 
 ## 1. 情報収集
 1. 問題文を WebFetch で取得する（制約・入出力・サンプルを把握）。`?lang=ja` 付きのURLも試す。
-   取れない場合は WebSearch で問題名を確認する。
+   - WebFetch が直接使えない場合は、Agent ツールの `web-fetch` サブエージェント（`subagent_type: web-fetch`）に
+     URL を渡し、問題の要点・制約・入出力形式を報告させる。公式解説やコンテストページの取得も同じ
+   - `curl` は使わない（許可されておらず、拒否される）
+   - それでも取れない場合は WebSearch で問題名を確認する
 2. 必要なら公式解説 `https://atcoder.jp/contests/<id>/editorial` を参照する。問題文や解説の文章はそのまま貼らず、
    自分の言葉で説明する（公開リポジトリに載るため）。
 3. リポジトリを読む（Read / Glob / Grep）:
