@@ -53,9 +53,84 @@ bool is_in_grid(ll i, ll j, ll h, ll w) { return 0 <= i && i < h && 0 <= j && j 
 void yes_no(bool ok) { cout << (ok ? "Yes" : "No") << '\n'; }
 void YES_NO(bool ok) { cout << (ok ? "YES" : "NO") << '\n'; }
 
+/* 解説 */
 int main() {
     ios::sync_with_stdio(false);
     cin.tie(nullptr);
 
+    int n, q;
+    cin >> n >> q;
+
+    vector<int> L(n), R(n);
+    rep(i, n) {
+        int l, r;
+        cin >> l >> r;
+        L[i] = l;
+        R[i] = r;
+    }
+    sort(L.begin(), L.end());
+    sort(R.begin(), R.end());
+
+    rep(i, q) {
+        int s, e;
+        cin >> s >> e;
+        int ans = 0;
+        ans += distance(R.begin(), upper_bound(R.begin(), R.end(), s));
+        ans += distance(lower_bound(L.begin(), L.end(), e), L.end());
+        cout << ans << "\n";
+    }
+
     return 0;
 }
+
+/* 自力 */
+// int main() {
+//     ios::sync_with_stdio(false);
+//     cin.tie(nullptr);
+
+//     int n, q;
+//     cin >> n >> q;
+
+//     multiset<pair<int, int>> ms;
+//     rep(i, n) {
+//         int l, r;
+//         cin >> l >> r;
+//         ms.insert({l, r});
+//     }
+
+//     vector<int> L(n), R(n);
+//     rep(i, n) {
+//         pair<int, int> p = *ms.cbegin();
+//         L[i] = p.first;
+//         R[i] = p.second;
+//         ms.erase(ms.begin());
+//     }
+
+//     sort(L.begin(), L.end());
+//     sort(R.begin(), R.end());
+
+//     rep(i, q) {
+//         int s, e;
+//         cin >> s >> e;
+//         auto first = upper_bound(R.begin(), R.end(), s);
+//         for (auto it = first; it != R.begin(); it--) {
+//             if (*it < s) {
+//                 first = it;
+//                 break;
+//             }
+//         }
+//         auto last = lower_bound(L.begin(), L.end(), e);
+//         for (auto it = last; it != L.begin(); it--) {
+//             if (*it < e) {
+//                 last = it;
+//                 break;
+//             }
+//         }
+//         int f = distance(R.begin(), first), l = distance(L.begin(), last);
+//         if (l == n) l--;
+//         dbg(n - (l - f + 1));
+//         cout << n - (l - f + 1) << "\n";
+//     }
+
+//     return 0;
+// }

@@ -57,5 +57,20 @@ int main() {
     ios::sync_with_stdio(false);
     cin.tie(nullptr);
 
+    int n, m;
+    cin >> n >> m;
+    set<pair<int, int>> s;
+
+    rep(i, m) {
+        int a, b;
+        cin >> a >> b;
+        if (a <= b)
+            s.insert({a, b});
+        else
+            s.insert({b, a});
+    }
+
+    cout << s.size();
+
     return 0;
 }
