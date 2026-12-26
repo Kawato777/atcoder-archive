@@ -85,11 +85,11 @@ class CasesError(Exception):
 def check_gen(gen: Path) -> list[str]:
     """gen.py がそのまま使えるかを見て、反映できていない制約（入力が制約を破るかもしれない）を返す"""
     if not gen.exists():
-        raise CasesError(f"{gen.name} がありません。先に「📋 HTMLから作る」（または「🎲 雛形を作る」）で作ってください")
+        raise CasesError(f"{gen.name} がありません。先に「📥 全問題の入力を用意」（または「🎲 愚直解の雛形を作る」）で作ってください")
     text = gen.read_text(encoding="utf-8")
     if "形式を読み取れなかったので例のまま" in text and re.search(r"^a = arr\(n, 1, 10\*\*9\)$", text, re.M):
         raise CasesError(f"{gen.name} は例のままです。入力の形式どおりに書き直してください"
-                         "（または、消してから「📋 HTMLから作る」を押してください）")
+                         "（または「📥 全問題の入力を用意」で作り直してください）")
     todo = re.findall(r"^(?!#   - )(?!# TODO: 次は).*# TODO: (.*)$", text, re.M)
     if todo:
         raise CasesError(f"{gen.name} に手で書く行が残っています（{todo[0]}）。書いて # TODO を消してから、もう一度押してください")

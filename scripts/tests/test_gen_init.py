@@ -7,13 +7,16 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.machinery
 import importlib.util
+import io
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -181,6 +184,32 @@ class FromHtmlTest(unittest.TestCase):
         r = self.run_html(print_page())
         self.assertIn("C.gen.py は既にある", r.stdout)
         self.assertEqual((self.dir / "C.gen.py").read_text(), "print(1)\n")
+
+    def test_remakes_only_untouched_example(self) -> None:
+        example = gi.GEN_HEADER + gi.FALLBACK_BODY
+        gen = self.dir / "C.gen.py"
+        gen.write_text(example)
+        self.run_html(print_page())
+        self.assertIn("'ox'", gen.read_text())
+        # 1 文字でも直していたら残す（共通部分の SIZE_MAX だけを変えた場合も）
+        for edited in (example + "\n", example.replace("SIZE_MAX = 8", "SIZE_MAX = 5")):
+            gen.write_text(edited)
+            self.assertIn("C.gen.py は既にある", self.run_html(print_page()).stdout)
+            self.assertEqual(gen.read_text(), edited)
+
+    def test_all_fetches_once_and_writes_nothing_on_failure(self) -> None:
+        src = self.dir / "C.cpp"
+        src.write_text("// https://atcoder.jp/contests/abc999/tasks/abc999_c\nint main(){}\n")
+        login = "<html><title>Login</title></html>"  # ログインページに飛ばされた場合
+        for result in (gi.urllib.error.HTTPError("u", 404, "Not Found", None, None), TimeoutError("timed out"), login):
+            with mock.patch.object(gi, "fetch", side_effect=[result]) as fetch, contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(gi.main(["--all", str(src)]), gi.FETCH_FAILED)
+            fetch.assert_called_once_with("https://atcoder.jp/contests/abc999/tasks_print", timeout=10)
+            self.assertIn("取れませんでした", err.getvalue())
+            self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["B.cpp", "C.cpp"])
+        with mock.patch.object(gi, "fetch", return_value=print_page()), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(gi.main(["--all", str(src)]), 0)
+        self.assertTrue((self.dir / "B.gen.py").exists() and (self.dir / "C.gen.py").exists())
 
     def test_rejects_other_text_and_other_contest(self) -> None:
         r = self.run_html("C - Gamma\n問題文 …")

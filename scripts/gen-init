@@ -4,20 +4,26 @@
 使い方:
     scripts/gen-init practice/ABC/485/C/main.cpp   # -> 同じフォルダに gen.py, brute.cpp
     scripts/gen-init contest/ABC/485/C.cpp         # -> C.gen.py, C.brute.cpp
-    scripts/gen-init --html - contest/ABC/485/C.cpp  # 貼ったHTMLから、同じコンテストの全問題の *.gen.py を作る
+    scripts/gen-init --all contest/ABC/485/C.cpp     # 同じコンテストの全問題の *.gen.py を作る（通信は 1 回）
+    scripts/gen-init --html - contest/ABC/485/C.cpp  # 同じことを、貼った HTML から行う（通信しない）
     scripts/gen-init --print <問題URL>             # 生成部分だけを標準出力に出す（確認用）
 
 問題ページの「入力」の形式と「制約」を読み、値を小さくした生成コードを gen.py に書く。
 読めなかった部分は `# TODO` として残すので、そこだけ手で直す。
 読み取りはルールベース（正規表現）で、生成 AI は使わない。既にあるファイルは上書きしない。
+ただし、形式を読めずに例のまま作った gen.py を 1 文字も直していなければ、作り直す。
 
---html は通信しない。ブラウザで https://atcoder.jp/contests/<コンテスト>/tasks_print（1 問だけなら問題ページ）の
+--all はログインせずに https://atcoder.jp/contests/<コンテスト>/tasks_print を 1 回だけ取りに行く。
+取れなければ何も作らず、終了コード 3 で終わる（やり直しや、ログイン情報を使った取得はしない）。
+
+--html はブラウザで https://atcoder.jp/contests/<コンテスト>/tasks_print（1 問だけなら問題ページ）の
 ソースを表示して全部コピーし、標準入力（-）かファイルで渡す。.cpp がある問題の *.gen.py だけを作る。
 貼られた HTML にはログイン中のユーザー名などが入るので、HTML そのものはどこにも保存しない。
 """
 
 from __future__ import annotations
 
+import hashlib
 import html
 import keyword
 import re
@@ -30,6 +36,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE = REPO_ROOT / "base.cpp"
+FETCH_FAILED = 3  # --all でページを取れなかったときの終了コード
 PROBLEM_URL = re.compile(r"https://atcoder\.jp/contests/([\w-]+)/tasks/([\w-]+)")
 
 # ---------------------------------------------------------------------------
@@ -177,9 +184,9 @@ print(*a)
 # ---------------------------------------------------------------------------
 
 
-def fetch(url: str) -> str:
+def fetch(url: str, timeout: float = 30) -> str:
     request = urllib.request.Request(url, headers={"User-Agent": "atcoder-archive-practice"})
-    with urllib.request.urlopen(request, timeout=30) as response:
+    with urllib.request.urlopen(request, timeout=timeout) as response:
         return response.read().decode("utf-8")
 
 
@@ -1198,7 +1205,7 @@ def companion_paths(src: Path) -> tuple[Path, Path]:
 
 
 def write_gen(gen_path: Path, make_body: Callable[[], str]) -> str:
-    """gen.py を作り、結果を 1 文で返す（呼ぶ前に、まだ無いことを確かめておく）"""
+    """gen.py を作り、結果を 1 文で返す（呼ぶ前に、can_write で書いてよいことを確かめておく）"""
     try:
         body = make_body()
         by_hand = re.search(r"^(?!# TODO: 次は).*# TODO", body, re.M)
@@ -1211,8 +1218,18 @@ def write_gen(gen_path: Path, make_body: Callable[[], str]) -> str:
     return status
 
 
-def is_untouched_example(gen_path: Path) -> bool:
-    return gen_path.read_text(errors="ignore").endswith(FALLBACK_BODY)
+# 以前の版が作った「例のまま」の gen.py（GEN_HEADER + FALLBACK_BODY）の SHA-256
+OLD_EXAMPLES = {
+    "075dde048cc6e33b30042c1e417df31fa33ed14db2214fbcfa6366288157ddc9",
+}
+
+
+def can_write(gen_path: Path) -> bool:
+    """まだ無いか、例のままで 1 文字も直していない gen.py か（手で直したものは上書きしない）"""
+    if not gen_path.exists():
+        return True
+    data = gen_path.read_bytes()
+    return data == (GEN_HEADER + FALLBACK_BODY).encode() or hashlib.sha256(data).hexdigest() in OLD_EXAMPLES
 
 
 def source_of(src: Path, label: str) -> Path:
@@ -1237,15 +1254,33 @@ def from_html(page: str, src: Path) -> int:
             continue
         made += 1
         gen_path = companion_paths(target)[0]
-        if gen_path.exists():
-            again = "例のままなので、消してからもう一度押すと作り直せる" if is_untouched_example(gen_path) else "既にあるので作らない"
-            print(f"{label}: {gen_path.name} は{again}")
+        if not can_write(gen_path):
+            print(f"{label}: {gen_path.name} は既にあるので作らない")
         else:
             status = write_gen(gen_path, lambda: body_from_html(part, f"{contest or ''} の {label} 問題".strip()))
             print(f"{label}: {gen_path.name} を作成: {status}")
     if made == 0:
         raise SystemExit(f"エラー: HTML にある問題（{', '.join(problems)}）の .cpp が見つかりません")
     return 0
+
+
+def from_contest(src: Path) -> int:
+    """全問題のページをログインせずに 1 回だけ取りに行き、.cpp がある問題の gen.py を作る"""
+    m = PROBLEM_URL.search(problem_url(src) or "")
+    if m is None:
+        raise SystemExit("エラー: どのコンテストか分かりません（1 行目に問題の URL が必要です）")
+    url = f"https://atcoder.jp/contests/{m[1]}/tasks_print"
+    try:
+        page = fetch(url, timeout=10)
+        reason = "" if split_problems(page) else "問題文が入っていません（ログインが必要なのかもしれません）"
+    except urllib.error.HTTPError as e:
+        reason = f"HTTP {e.code}"
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        reason = str(getattr(e, "reason", e))
+    if reason:
+        print(f"{url} を取れませんでした: {reason}", file=sys.stderr)
+        return FETCH_FAILED
+    return from_html(page, src)
 
 
 def main(argv: list[str]) -> int:
@@ -1257,6 +1292,10 @@ def main(argv: list[str]) -> int:
         if not src.exists():
             raise SystemExit(f"エラー: {src} がありません")
         return from_html(sys.stdin.read() if argv[1] == "-" else Path(argv[1]).read_text(encoding="utf-8"), src)
+    if len(argv) == 2 and argv[0] == "--all":
+        if not Path(argv[1]).exists():
+            raise SystemExit(f"エラー: {argv[1]} がありません")
+        return from_contest(Path(argv[1]))
     if len(argv) != 1:
         print(__doc__, file=sys.stderr)
         return 2
@@ -1266,7 +1305,7 @@ def main(argv: list[str]) -> int:
     gen_path, brute_path = companion_paths(src)
     url = problem_url(src)
 
-    if gen_path.exists():
+    if not can_write(gen_path):
         print(f"gen.py: {gen_path} は既にあるので作らない")
     elif url is None:
         gen_path.write_text(GEN_HEADER + FALLBACK_BODY)

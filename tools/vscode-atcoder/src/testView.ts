@@ -4,7 +4,7 @@ import * as vscode from "vscode";
 import { type CasesResult, parseCases } from "./cases";
 import { contestIdOf, tasksPrintUrl } from "./contestKind";
 import { type CaseResult, listCases, type TestCase, runCase, testDirFor, TIME_LIMIT_MS } from "./judge";
-import { findRepoRoot, run } from "./process";
+import { type ExecResult, findRepoRoot, run } from "./process";
 import { companionPaths, hasCompanions, startStress, type StressRun } from "./stress";
 import { page } from "./webview";
 
@@ -38,7 +38,7 @@ type State = {
 
 const MESSAGE_TYPES = [
   "run", "runInput", "stress", "stressNoBrute", "stopStress", "genInit", "openGen",
-  "openPrint", "pasteHtml", "cases", "moreCases",
+  "prepare", "restart", "cases", "moreCases",
 ] as const;
 type FromWebview = { readonly type: (typeof MESSAGE_TYPES)[number] };
 
@@ -64,6 +64,9 @@ export const parseProblem = (source: string): Problem | undefined => {
   return m && m[1] && m[2] ? { contest: m[1], task: m[2] } : undefined;
 };
 
+/** scripts/gen-init --all が、ページを取れなかったときに返す終了コード */
+const FETCH_FAILED = 3;
+
 const isMessage = (m: unknown): m is FromWebview =>
   typeof m === "object" && m !== null && "type" in m && MESSAGE_TYPES.some((t) => t === m.type);
 
@@ -74,6 +77,8 @@ export class TestViewProvider implements vscode.WebviewViewProvider, vscode.Disp
   private state: State = INITIAL;
   private readonly subscriptions: readonly vscode.Disposable[];
   private stressRun: StressRun | undefined;
+  /** 全問題のページを自動で取れず、ソースのコピーを待っているコンテスト（別の問題のファイルに切り替えても覚えておく） */
+  private waitingHtml: string | undefined;
 
   constructor() {
     this.track(vscode.window.activeTextEditor);
@@ -105,8 +110,8 @@ export class TestViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       else if (m.type === "stressNoBrute") void this.runStress(true);
       else if (m.type === "stopStress") this.stressRun?.cancel();
       else if (m.type === "genInit") void this.genInit();
-      else if (m.type === "openPrint") void this.openPrint();
-      else if (m.type === "pasteHtml") void this.pasteHtml();
+      else if (m.type === "prepare") void this.prepare();
+      else if (m.type === "restart") void this.fetchAll();
       else if (m.type === "cases") void this.runCases(1);
       else if (m.type === "moreCases") void this.runCases(this.state.batch + 1);
       else void this.openCompanions();
@@ -151,6 +156,7 @@ export class TestViewProvider implements vscode.WebviewViewProvider, vscode.Disp
   private post(): void {
     void this.view?.webview.postMessage({
       type: "state", state: this.state, timeLimitMs: TIME_LIMIT_MS, contestId: this.contestId(),
+      waiting: this.waitingHtml !== undefined && this.waitingHtml === this.contestId(),
     });
   }
 
@@ -159,27 +165,61 @@ export class TestViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     return label === undefined ? undefined : contestIdOf(label.split(path.sep).join("/"), problem?.contest);
   }
 
-  /** 全問題のページをブラウザで開く。ソースの表示とコピーはブラウザで行う（VS Code からは view-source: を開けない） */
-  private async openPrint(): Promise<void> {
+  /** 全問題の gen.py を用意する。1 回目は自動で取りに行き、取れなかったら 2 回目はコピーされた HTML を使う */
+  private async prepare(): Promise<void> {
     const id = this.contestId();
-    if (id !== undefined) await vscode.env.openExternal(vscode.Uri.parse(tasksPrintUrl(id)));
+    if (id !== undefined && this.waitingHtml === id) await this.pasteHtml();
+    else await this.fetchAll();
   }
 
-  /** クリップボードの HTML を scripts/gen-init --html に渡し、同じコンテストの全問題の gen.py を作る */
+  /** 全問題のページをログインせずに 1 回だけ取りに行く。取れなければブラウザで開き、ソースのコピーを待つ */
+  private async fetchAll(): Promise<void> {
+    const { file, phase } = this.state;
+    const id = this.contestId();
+    const root = findRepoRoot();
+    if (file === undefined || id === undefined || root === undefined || phase !== "idle") return;
+    await this.saveAndRead(file);
+    this.setState({ phase: "build", kind: "cases", batch: 0, results: [], error: undefined, notice: "全問題のページを取りに行っています…" });
+    const result = await run(path.join(root, "scripts", "gen-init"), ["--all", file], root);
+    if (result.code !== FETCH_FAILED) {
+      this.waitingHtml = undefined;
+      this.prepared(file, result);
+      return;
+    }
+    // VS Code からは view-source: を開けないので、ソースの表示とコピーはブラウザで行う
+    this.waitingHtml = id;
+    this.setState({
+      phase: "idle",
+      notice: [
+        "全問題のページを自動では取れなかったので、ブラウザで開きました",
+        "1. ページのソースを表示する（Chrome は Cmd+Option+U、Firefox は Cmd+U）",
+        "2. Cmd+A、Cmd+C で全部コピーする",
+        "3. ここに戻って「📋 コピーしたHTMLで用意」を押す",
+        `（${result.stderr.trim()}）`,
+      ].join("\n"),
+    });
+    await vscode.env.openExternal(vscode.Uri.parse(tasksPrintUrl(id)));
+  }
+
+  /** クリップボードの HTML を scripts/gen-init --html に渡す（通信しない）。違うものがコピーされていたら、待ったままにする */
   private async pasteHtml(): Promise<void> {
     const { file, phase } = this.state;
-    if (file === undefined || phase !== "idle") return;
     const root = findRepoRoot();
-    if (root === undefined) return;
+    if (file === undefined || root === undefined || phase !== "idle") return;
     const html = await vscode.env.clipboard.readText();
-    this.setState({ phase: "build", kind: "cases", batch: 0, results: [], error: undefined, notice: "貼られたHTMLを読んでいます…" });
+    this.setState({ phase: "build", kind: "cases", batch: 0, results: [], error: undefined, notice: "コピーされたHTMLを読んでいます…" });
     // HTML にはログイン中のユーザー名などが入っているので、標準入力で渡すだけにしてファイルやログには残さない
     const result = await run(path.join(root, "scripts", "gen-init"), ["--html", "-", file], root, html);
+    if (result.code === 0) this.waitingHtml = undefined;
+    this.prepared(file, result);
+  }
+
+  private prepared(file: string, result: ExecResult): void {
     this.setState({
       phase: "idle",
       companions: hasCompanions(file),
       notice: result.stdout.trim() || undefined,
-      error: result.code === 0 ? undefined : result.stderr.trim() || "HTMLを読めませんでした",
+      error: result.code === 0 ? undefined : result.stderr.trim() || "入力を用意できませんでした",
     });
   }
 
@@ -295,7 +335,7 @@ export class TestViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     if (!companions.gen || (!bruteless && !companions.brute)) {
       this.setState({
         companions, results: [],
-        error: bruteless ? "gen.py が必要です。「🎲 雛形を作る」で作ってください" : "gen.py と brute.cpp が必要です。「🎲 雛形を作る」で作ってください",
+        error: bruteless ? "gen.py が必要です。「🎲 愚直解の雛形を作る」で作ってください" : "gen.py と brute.cpp が必要です。「🎲 愚直解の雛形を作る」で作ってください",
       });
       return;
     }
@@ -385,14 +425,14 @@ const BODY = `
   <button id="stress" title="gen.py の小さい入力で brute.cpp（愚直解）と出力を比べる">▶ ランダムテスト</button>
   <button id="stressNoBrute" class="secondary" title="brute.cpp なし。gen.py の入力で RE / TLE だけを調べる（WA は調べない）">▶ クラッシュ/TLE 検出</button>
   <button id="stopStress" class="secondary" hidden>停止</button>
-  <button id="genInit" class="secondary" title="問題ページの入力形式と制約から gen.py と brute.cpp の雛形を作る">🎲 雛形を作る</button>
+  <button id="genInit" class="secondary" title="開いている 1 問だけ。愚直解を書く brute.cpp と、無ければ入力を作る gen.py を作る">🎲 愚直解の雛形を作る</button>
   <button id="openGen" class="secondary" hidden>gen.py / brute.cpp を開く</button>
 </div>
 <div>
   <button id="cases" title="愚直解なし。小さい入力をいろいろ作り、自分の出力と並べて見せる（正解かどうかは判定しない）">🔍 小さいケース</button>
   <button id="moreCases" class="secondary" title="まだ出していない入力を作る" hidden>別のケース</button>
-  <button id="openPrint" class="secondary" title="全問題が1ページに入った tasks_print をブラウザで開く">🌐 全問題のページ</button>
-  <button id="pasteHtml" class="secondary" title="ページのソース（HTML）を全部コピーしてから押す。同じコンテストの全問題の gen.py を作る">📋 HTMLから作る</button>
+  <button id="prepare" class="secondary" title="開いているコンテストの、.cpp がある全問題の gen.py を作る。自動で取れなければ、ページのソースをコピーして渡す">📥 全問題の入力を用意</button>
+  <button id="restart" class="secondary" title="もう一度自動で取りに行き、だめならページを開き直す" hidden>最初からやり直す</button>
 </div>
 <div id="notice" class="muted" style="margin-top:6px; white-space: pre-wrap"></div>
 <div id="status" class="muted" style="margin-top:8px"></div>
@@ -402,7 +442,7 @@ const BODY = `
 const SCRIPT = `
 const $ = (id) => document.getElementById(id);
 for (const type of ["run", "runInput", "stress", "stressNoBrute", "stopStress", "genInit", "openGen",
-                    "openPrint", "pasteHtml", "cases", "moreCases"]) {
+                    "prepare", "restart", "cases", "moreCases"]) {
   $(type).addEventListener("click", () => vscode.postMessage({ type }));
 }
 
@@ -451,8 +491,10 @@ window.addEventListener("message", ({ data }) => {
   $("cases").textContent = s.kind === "cases" && s.phase === "run" ? "実行中…" : "🔍 小さいケース";
   $("moreCases").hidden = s.kind !== "cases" || s.batch === 0;
   $("moreCases").disabled = s.phase !== "idle";
-  $("openPrint").disabled = !data.contestId;
-  $("pasteHtml").disabled = !s.file || s.phase !== "idle";
+  $("prepare").disabled = !data.contestId || s.phase !== "idle";
+  $("prepare").textContent = data.waiting ? "📋 コピーしたHTMLで用意" : "📥 全問題の入力を用意";
+  $("restart").hidden = !data.waiting;
+  $("restart").disabled = s.phase !== "idle";
   $("notice").textContent = s.notice ?? "";
 
   const ac = s.results.filter((r) => r.verdict === "AC").length;

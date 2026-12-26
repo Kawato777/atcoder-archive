@@ -92,7 +92,7 @@ class CasesTest(unittest.TestCase):
         gen.write_text(gi.GEN_HEADER + "print(1)\n# TODO: X を出力する\n")
         self.assertIn("手で書く行", self.run_cases()["message"])
         gen.unlink()
-        self.assertIn("HTMLから作る", self.run_cases()["message"])
+        self.assertIn("全問題の入力を用意", self.run_cases()["message"])
         self.assertFalse((self.dir / "C.cases.md").exists())
 
     def test_reports_constraints_left_out(self) -> None:
