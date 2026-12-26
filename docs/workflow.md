@@ -221,6 +221,8 @@ git commit -m "feat:ABC380 A を解いた"
 
 `test/` やビルド成果物（`*.out`）は `.gitignore` で除外している。
 
+README の「参加したコンテスト」「過去問」の表は、`./scripts/progress` で今のフォルダに合わせて作り直せる（取得しただけでまだ解いていない問題は数えない）。
+
 ## 出力の比較方法
 
 AtCoder の[コンテストルール](https://atcoder.jp/contests/abc380/rules)に合わせ、**空白と改行を区別せず、単語の列が一致すれば AC** とする。
