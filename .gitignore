@@ -37,6 +37,7 @@
 *.exe
 *.out
 *.app
+*.in
 
 # Build directories
 build/
