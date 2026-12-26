@@ -1,6 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
+import { type CasesResult, parseCases } from "./cases";
+import { contestIdOf, tasksPrintUrl } from "./contestKind";
 import { type CaseResult, listCases, type TestCase, runCase, testDirFor, TIME_LIMIT_MS } from "./judge";
 import { findRepoRoot, run } from "./process";
 import { companionPaths, hasCompanions, startStress, type StressRun } from "./stress";
@@ -8,8 +10,8 @@ import { page } from "./webview";
 
 type Phase = "idle" | "build" | "run";
 
-/** 何を実行しているか（test/ のサンプル / 自分で書いた input.txt / ランダムテスト） */
-type RunKind = "samples" | "input" | "stress";
+/** 何を実行しているか（test/ のサンプル / 自分で書いた input.txt / ランダムテスト / 小さいケース） */
+type RunKind = "samples" | "input" | "stress" | "cases";
 
 type Problem = { readonly contest: string; readonly task: string };
 
@@ -28,11 +30,16 @@ type State = {
   readonly stress: { readonly done: number; readonly skipped: number } | undefined;
   /** ランダムテストを brute.cpp なし（RE / TLE だけ）で回しているか */
   readonly bruteless: boolean;
+  /** 小さいケースの何組目を出しているか（0 はまだ出していない） */
+  readonly batch: number;
   /** 成功時などの補足（エラーではないもの） */
   readonly notice: string | undefined;
 };
 
-const MESSAGE_TYPES = ["run", "runInput", "stress", "stressNoBrute", "stopStress", "genInit", "openGen"] as const;
+const MESSAGE_TYPES = [
+  "run", "runInput", "stress", "stressNoBrute", "stopStress", "genInit", "openGen",
+  "openPrint", "pasteHtml", "cases", "moreCases",
+] as const;
 type FromWebview = { readonly type: (typeof MESSAGE_TYPES)[number] };
 
 const INITIAL: State = {
@@ -47,6 +54,7 @@ const INITIAL: State = {
   companions: { gen: false, brute: false },
   stress: undefined,
   bruteless: false,
+  batch: 0,
   notice: undefined,
 };
 
@@ -97,6 +105,10 @@ export class TestViewProvider implements vscode.WebviewViewProvider, vscode.Disp
       else if (m.type === "stressNoBrute") void this.runStress(true);
       else if (m.type === "stopStress") this.stressRun?.cancel();
       else if (m.type === "genInit") void this.genInit();
+      else if (m.type === "openPrint") void this.openPrint();
+      else if (m.type === "pasteHtml") void this.pasteHtml();
+      else if (m.type === "cases") void this.runCases(1);
+      else if (m.type === "moreCases") void this.runCases(this.state.batch + 1);
       else void this.openCompanions();
     });
     view.onDidChangeVisibility(() => this.post());
@@ -137,7 +149,68 @@ export class TestViewProvider implements vscode.WebviewViewProvider, vscode.Disp
   }
 
   private post(): void {
-    void this.view?.webview.postMessage({ type: "state", state: this.state, timeLimitMs: TIME_LIMIT_MS });
+    void this.view?.webview.postMessage({
+      type: "state", state: this.state, timeLimitMs: TIME_LIMIT_MS, contestId: this.contestId(),
+    });
+  }
+
+  private contestId(): string | undefined {
+    const { label, problem } = this.state;
+    return label === undefined ? undefined : contestIdOf(label.split(path.sep).join("/"), problem?.contest);
+  }
+
+  /** 全問題のページをブラウザで開く。ソースの表示とコピーはブラウザで行う（VS Code からは view-source: を開けない） */
+  private async openPrint(): Promise<void> {
+    const id = this.contestId();
+    if (id !== undefined) await vscode.env.openExternal(vscode.Uri.parse(tasksPrintUrl(id)));
+  }
+
+  /** クリップボードの HTML を scripts/gen-init --html に渡し、同じコンテストの全問題の gen.py を作る */
+  private async pasteHtml(): Promise<void> {
+    const { file, phase } = this.state;
+    if (file === undefined || phase !== "idle") return;
+    const root = findRepoRoot();
+    if (root === undefined) return;
+    const html = await vscode.env.clipboard.readText();
+    this.setState({ phase: "build", kind: "cases", batch: 0, results: [], error: undefined, notice: "貼られたHTMLを読んでいます…" });
+    // HTML にはログイン中のユーザー名などが入っているので、標準入力で渡すだけにしてファイルやログには残さない
+    const result = await run(path.join(root, "scripts", "gen-init"), ["--html", "-", file], root, html);
+    this.setState({
+      phase: "idle",
+      companions: hasCompanions(file),
+      notice: result.stdout.trim() || undefined,
+      error: result.code === 0 ? undefined : result.stderr.trim() || "HTMLを読めませんでした",
+    });
+  }
+
+  /** scripts/cases で小さい入力を作り、自分の解の出力と並べる（正解かどうかは判定しない） */
+  private async runCases(batch: number): Promise<void> {
+    const { file, phase } = this.state;
+    if (file === undefined || phase !== "idle") return;
+    const root = findRepoRoot();
+    if (root === undefined) return;
+    await Promise.all([file, companionPaths(file).gen].filter((f) => existsSync(f)).map((f) => this.saveAndRead(f)));
+    this.setState({ phase: "run", kind: "cases", results: [], error: undefined, notice: undefined });
+    const done = await run(path.join(root, "scripts", "cases"), ["--json", "--batch", String(batch), file], root);
+    const result: CasesResult = parseCases(done.stdout) ?? {
+      type: "error", message: "scripts/cases が異常終了しました", detail: done.stderr.trim(),
+    };
+    if (result.type === "error") {
+      this.setState({ phase: "idle", error: result.detail ? `${result.message}\n${result.detail}` : result.message });
+      return;
+    }
+    this.setState({
+      phase: "idle",
+      batch: result.batch,
+      results: result.cases.map((c) => ({ ...c, expected: undefined, whitespaceDiff: false })),
+      notice: [
+        `正解かどうかは判定していません。左の入力の答えを自分で出して、右の出力と比べてください（${result.saved} に記録）`,
+        ...(result.stopped ? ["TLE が続いたので途中で止めました"] : []),
+        ...(result.notes.length > 0
+          ? ["次の制約は反映できていないので、制約を破った入力が混ざることがあります", ...result.notes.map((n) => `・${n}`)]
+          : []),
+      ].join("\n"),
+    });
   }
 
   /** 編集中の内容を保存してから返す */
@@ -315,6 +388,12 @@ const BODY = `
   <button id="genInit" class="secondary" title="問題ページの入力形式と制約から gen.py と brute.cpp の雛形を作る">🎲 雛形を作る</button>
   <button id="openGen" class="secondary" hidden>gen.py / brute.cpp を開く</button>
 </div>
+<div>
+  <button id="cases" title="愚直解なし。小さい入力をいろいろ作り、自分の出力と並べて見せる（正解かどうかは判定しない）">🔍 小さいケース</button>
+  <button id="moreCases" class="secondary" title="まだ出していない入力を作る" hidden>別のケース</button>
+  <button id="openPrint" class="secondary" title="全問題が1ページに入った tasks_print をブラウザで開く">🌐 全問題のページ</button>
+  <button id="pasteHtml" class="secondary" title="ページのソース（HTML）を全部コピーしてから押す。同じコンテストの全問題の gen.py を作る">📋 HTMLから作る</button>
+</div>
 <div id="notice" class="muted" style="margin-top:6px; white-space: pre-wrap"></div>
 <div id="status" class="muted" style="margin-top:8px"></div>
 <div id="results"></div>
@@ -322,7 +401,8 @@ const BODY = `
 
 const SCRIPT = `
 const $ = (id) => document.getElementById(id);
-for (const type of ["run", "runInput", "stress", "stressNoBrute", "stopStress", "genInit", "openGen"]) {
+for (const type of ["run", "runInput", "stress", "stressNoBrute", "stopStress", "genInit", "openGen",
+                    "openPrint", "pasteHtml", "cases", "moreCases"]) {
   $(type).addEventListener("click", () => vscode.postMessage({ type }));
 }
 
@@ -339,6 +419,13 @@ const caseHtml = (r) => {
   // AC 以外は最初から開いておく
   return '<details' + (r.verdict === "AC" ? "" : " open") + '><summary class="row">' + head + '</summary>' + body + '</details>';
 };
+
+// 小さいケース: 入力と自分の出力を左右に並べる（何十件も見比べるので、見出しを付けずに詰める）
+const pairHtml = (r) =>
+  '<div class="pair"><div><span class="muted">' + esc(r.name) + '</span>' +
+  (r.verdict === "RUN" ? "" : ' <span class="badge ' + r.verdict + '">' + r.verdict + '</span>') + '</div>' +
+  '<pre>' + esc(r.input) + '</pre><pre>' + esc(r.actual === "" ? "（空）" : r.actual) + '</pre></div>' +
+  (r.stderr ? '<details><summary class="muted">標準エラー出力</summary><pre>' + esc(r.stderr) + '</pre></details>' : "");
 
 window.addEventListener("message", ({ data }) => {
   if (data.type !== "state") return;
@@ -360,19 +447,25 @@ window.addEventListener("message", ({ data }) => {
   $("genInit").hidden = ready;
   $("genInit").disabled = !s.file || s.phase !== "idle";
   $("openGen").hidden = !ready;
+  $("cases").disabled = !s.file || s.phase !== "idle" || !s.companions.gen;
+  $("cases").textContent = s.kind === "cases" && s.phase === "run" ? "実行中…" : "🔍 小さいケース";
+  $("moreCases").hidden = s.kind !== "cases" || s.batch === 0;
+  $("moreCases").disabled = s.phase !== "idle";
+  $("openPrint").disabled = !data.contestId;
+  $("pasteHtml").disabled = !s.file || s.phase !== "idle";
   $("notice").textContent = s.notice ?? "";
 
   const ac = s.results.filter((r) => r.verdict === "AC").length;
   const judged = s.results.filter((r) => r.verdict !== "RUN").length;
   $("status").innerHTML =
     s.error ? '<div class="error">' + esc(s.error) + '</div>' :
-    s.kind === "stress" ? "" :
+    s.kind === "stress" || s.kind === "cases" ? "" :
     s.phase === "run" ? esc(s.results.length + " / " + s.total + " 件実行") :
     s.results.length === 0 ? "" :
     // input.txt や .out の無いケースは正誤を判定できないので、結果のバッジ（RUN / RE / TLE）だけにする
     s.kind === "input" || judged === 0 ? '<span class="muted">（' + data.timeLimitMs / 1000 + ' 秒を超えると TLE）</span>' :
     '<span class="badge ' + (ac === judged ? "AC" : "WA") + '">' + (ac === judged ? "全て AC" : "AC " + ac + " / " + judged) + '</span>' +
     ' <span class="muted">（' + data.timeLimitMs / 1000 + ' 秒を超えると TLE）</span>';
-  $("results").innerHTML = s.results.map(caseHtml).join("");
+  $("results").innerHTML = s.results.map(s.kind === "cases" ? pairHtml : caseHtml).join("");
 });
 `;

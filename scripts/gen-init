@@ -4,11 +4,16 @@
 使い方:
     scripts/gen-init practice/ABC/485/C/main.cpp   # -> 同じフォルダに gen.py, brute.cpp
     scripts/gen-init contest/ABC/485/C.cpp         # -> C.gen.py, C.brute.cpp
+    scripts/gen-init --html - contest/ABC/485/C.cpp  # 貼ったHTMLから、同じコンテストの全問題の *.gen.py を作る
     scripts/gen-init --print <問題URL>             # 生成部分だけを標準出力に出す（確認用）
 
 問題ページの「入力」の形式と「制約」を読み、値を小さくした生成コードを gen.py に書く。
 読めなかった部分は `# TODO` として残すので、そこだけ手で直す。
 読み取りはルールベース（正規表現）で、生成 AI は使わない。既にあるファイルは上書きしない。
+
+--html は通信しない。ブラウザで https://atcoder.jp/contests/<コンテスト>/tasks_print（1 問だけなら問題ページ）の
+ソースを表示して全部コピーし、標準入力（-）かファイルで渡す。.cpp がある問題の *.gen.py だけを作る。
+貼られた HTML にはログイン中のユーザー名などが入るので、HTML そのものはどこにも保存しない。
 """
 
 from __future__ import annotations
@@ -19,6 +24,7 @@ import re
 import sys
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -32,7 +38,7 @@ PROBLEM_URL = re.compile(r"https://atcoder\.jp/contests/([\w-]+)/tasks/([\w-]+)"
 
 GEN_HEADER = '''\
 #!/usr/bin/env python3
-# ランダムテストの入力生成器: python3 gen.py [seed] -> 入力を 1 つ標準出力に出す
+# ランダムテストの入力生成器: python3 gen.py [seed] [small] -> 入力を 1 つ標準出力に出す
 # 「▶ ランダムテスト」（または scripts/stress）が seed を変えながら何度も呼ぶ
 # 制約を満たさない入力は assert で捨てられる（例: assert len(set(C)) >= 2）。gen.py が失敗した seed は飛ばす
 import random
@@ -41,6 +47,7 @@ import sys
 random.seed(int(sys.argv[1]) if len(sys.argv) > 1 else None)
 rnd = random.randint
 SIZE_MAX = 8  # 個数（N, M, H, W, 文字列の長さなど）の上限。愚直解が間に合う程度に小さくする
+SMALL = "small" in sys.argv[2:]  # 「🔍 小さいケース」（scripts/cases）用。手で答えを確かめられる大きさと形にする
 
 
 def edge(lo, hi):
@@ -50,18 +57,60 @@ def edge(lo, hi):
 
 def size(lo, hi):
     """個数用。制約 [lo, hi] のうち小さい側（lo から SIZE_MAX 個分）だけを使い、端を出やすくする"""
-    return edge(lo, max(lo, min(hi, lo + SIZE_MAX - 1)))
+    limit = random.choice([3, 4, 4, 5, 6]) if SMALL else SIZE_MAX
+    return edge(lo, max(lo, min(hi, lo + limit - 1)))
+
+
+def near(lo, hi):
+    """[lo, hi] のうち 0 に近い狭い範囲"""
+    c = min(max(0, lo), hi)
+    return rnd(max(lo, c - 1), min(hi, c + 2)) if SMALL else rnd(max(lo, c - 2), min(hi, c + 3))
 
 
 def val(lo, hi):
     """値用。ふだんは 0 に近い狭い範囲（同じ値が並びやすい）、1/10 で制約の端（オーバーフロー確認用）"""
+    if SMALL:
+        return shaped(sys._getframe(1).f_lineno, lo, hi)
     if random.random() < 0.1:
         return random.choice([lo, hi])
-    c = min(max(0, lo), hi)
-    return rnd(max(lo, c - 2), min(hi, c + 3))
+    return near(lo, hi)
+
+
+shapes = {}  # small 用。gen.py の行番号（= どの配列か）-> 並び方
+
+
+def shaped(key, lo, hi):
+    """small 用: 同じ配列の値を、全部同じ・交互・1 個だけ違う・昇順・降順・2 種類・ばらばら のどれかに並べる"""
+    if key not in shapes:
+        a = near(lo, hi)
+        b = random.choice([x for x in range(max(lo, a - 2), min(hi, a + 2) + 1) if x != a] or [a])
+        kind = random.choice(["same", "alternate", "one", "up", "down", "two", "any"])
+        a, b = (min(a, b), max(a, b)) if kind == "up" else (max(a, b), min(a, b)) if kind == "down" else (a, b)
+        shapes[key] = {"kind": kind, "a": a, "b": b, "at": rnd(0, 3), "count": 0, "last": a}
+    s = shapes[key]
+    i = s["count"]
+    s["count"] += 1
+    kind = s["kind"]
+    if kind == "alternate":
+        x = s["b"] if i % 2 else s["a"]
+    elif kind == "one":
+        x = s["b"] if i == s["at"] else s["a"]
+    elif kind in ("up", "down") and i > 0:
+        x = s["last"] + (rnd(0, 1) if kind == "up" else -rnd(0, 1))
+    elif kind == "two":
+        x = random.choice([s["a"], s["b"]])
+    elif kind == "any" and i > 0:
+        x = near(lo, hi)
+    else:
+        x = s["a"]
+    s["last"] = min(max(x, lo), hi)
+    return s["last"]
 
 
 def arr(n, lo, hi):
+    if SMALL:
+        key = sys._getframe(1).f_lineno
+        return [shaped(key, lo, hi) for _ in range(n)]
     return [val(lo, hi) for _ in range(n)]
 
 
@@ -76,6 +125,9 @@ def perm(n):
 
 
 def string(n, chars="ab"):
+    if SMALL:
+        key = object()  # 文字列ごとに並び方を選ぶ
+        return "".join(chars[shaped(key, 0, len(chars) - 1)] for _ in range(n))
     return "".join(random.choice(chars) for _ in range(n))
 
 
@@ -86,6 +138,28 @@ def grid(h, w, chars=".#"):
 def tree(n):
     """頂点 1..n の木の辺（n-1 本）"""
     return [(random.randint(1, i - 1), i) for i in range(2, n + 1)]
+
+
+def fix(now, ok, remake):
+    """now が条件 ok を満たすまで remake で作り直す。100 回でだめならこの seed は捨てる"""
+    for _ in range(100):
+        if ok(*now):
+            return now
+        now = remake()
+    raise AssertionError("条件を満たす値を作れない")
+
+
+def uniq(a, lo, hi, ok=lambda x: True):
+    """重複した値を、[lo, hi] のまだ使っていない近い値（条件 ok を満たすもの）に置き換える"""
+    used, out = set(a), []
+    for x in a:
+        if x in out:
+            near_x = (y for d in range(1, 3 * len(a) + 3) for y in (x + d, x - d))
+            x = next((y for y in near_x if lo <= y <= hi and y not in used and ok(y)), None)
+            assert x is not None, "相異なる値が足りない"
+            used.add(x)
+        out.append(x)
+    return out
 
 
 '''
@@ -110,8 +184,21 @@ def fetch(url: str) -> str:
 
 
 def japanese_part(page: str) -> str:
+    page = page.replace("\r\n", "\n")
     i = page.find('<span class="lang-ja">')
     return page[i:] if i >= 0 else page
+
+
+def split_problems(page: str) -> dict[str, str]:
+    """貼られた HTML（tasks_print か問題ページのソース）を、問題のラベル（"C" など）ごとに分ける"""
+    parts = re.split(r'(?=<span class="h2">)', page.replace("\r\n", "\n"))[1:]
+    found = ((re.match(r'<span class="h2">\s*([A-Za-z0-9]+)\s*-', part), part) for part in parts)
+    return {m[1].upper(): part for m, part in found if m}
+
+
+def contest_of(page: str) -> str | None:
+    m = re.search(r'contestScreenName = "([\w-]+)"', page) or re.search(r"https://atcoder\.jp/contests/([\w-]+)/tasks", page)
+    return m[1] if m else None
 
 
 def section(ja: str, title: str, end_tag: str) -> str:
@@ -122,16 +209,17 @@ def section(ja: str, title: str, end_tag: str) -> str:
     return ja[i:j] if j >= 0 else ""
 
 
-def input_lines(ja: str) -> list[list[str]]:
-    """<pre> の各行を、<var> の中身（正規化済み）のリストにする"""
-    sec = section(ja, "入力", "</pre>")
-    pre = sec[sec.find("<pre>") + len("<pre>") :] if "<pre>" in sec else ""
-    lines = []
-    for raw in pre.replace("</var><var>", "").split("\n"):
-        vars_ = [normalize_tex(html.unescape(v)) for v in re.findall(r"<var>(.*?)</var>", raw)]
-        if vars_:
-            lines.append(vars_)
-    return lines
+def input_blocks(ja: str) -> list[list[list[str]]]:
+    """「入力」の <pre> ごとに、各行を <var> の中身（正規化済み）のリストにする。2 つ目以降はクエリなどの形式"""
+    blocks = []
+    for pre in re.findall(r"<pre>(.*?)</pre>", section(ja, "入力", "<h3>"), re.S):
+        lines = []
+        for raw in pre.replace("</var><var>", "").split("\n"):
+            vars_ = [normalize_tex(html.unescape(v)) for v in re.findall(r"<var>(.*?)</var>", raw)]
+            if vars_:
+                lines.append(vars_)
+        blocks.append(lines)
+    return blocks
 
 
 def constraint_items(ja: str) -> list[str]:
@@ -155,12 +243,16 @@ def normalize_tex(s: str) -> str:
     s = re.sub(r"\\(?:left|right)\b", "", s)
     s = re.sub(r"\s*_\s*", "_", s)  # "A _ 1" -> "A_1"
     s = re.sub(r"\s*\^\s*", "^", s)
+    s = re.sub(r"\{\\rm\s*(\w+)\}", r"\1", s)  # {\rm Query}_1
+    s = re.sub(r"([A-Z])\^([a-z])_", r"\1\2_", s)  # S^r_1 -> Sr_1
     return s.strip()
 
 
 def to_relation_text(tex: str) -> str:
     """不等式の TeX を "1<=N<=2*10**5" のような文字列にする"""
-    s = normalize_tex(tex)
+    s = normalize_tex(tex).replace("\\displaystyle", "").replace("\\cdots", "\\dots").replace("~", " ")
+    s = re.sub(r"\\frac\s*\{([^{}]*)\}\s*(?:\{([^{}]*)\}|(\w))", lambda m: f"(({m[1]})/({m[2] or m[3]}))", s)
+    s = re.sub(r"(?<![A-Za-z_])([A-Z]|\d+)\(", r"\1*(", s)  # N(N+1) -> N*(N+1)
     s = s.replace("\\leqq", "<=").replace("\\leq", "<=").replace("\\le", "<=")
     s = s.replace("\\geqq", ">=").replace("\\geq", ">=").replace("\\ge", ">=")
     s = s.replace("\\lt", "<").replace("\\gt", ">").replace("\\neq", "!=").replace("\\ne", "!=")
@@ -185,7 +277,7 @@ def subscripts(name: str) -> list[str]:
         return []
     sub = name.split("_", 1)[1]
     sub = sub[1:-1] if sub.startswith("{") else sub
-    return [x.strip() for x in sub.split(",")]
+    return [re.sub(r"\s+", "", x) for x in sub.split(",")]
 
 
 def py_name(name: str) -> str:
@@ -199,7 +291,8 @@ def py_name(name: str) -> str:
     return n
 
 
-RESERVED = {"rnd", "edge", "size", "val", "arr", "distinct", "perm", "string", "grid", "tree", "random", "sys",
+RESERVED = {"rnd", "edge", "size", "near", "val", "shapes", "shaped", "arr", "distinct", "perm", "string", "grid", "tree",
+            "fix", "uniq", "random", "sys", "len", "set", "zip", "sorted", "SMALL", "kind", "edges",
             "print", "range", "min", "max", "SIZE_MAX", "i", "j", "k", "row", "rows"}
 
 
@@ -207,13 +300,15 @@ def expr_to_py(expr: str, loop_var: str | None = None) -> str | None:
     """制約の式 -> Python の式。読めなければ None"""
     pos = 0
     out = []
+    expr = re.sub(r"\|(\w+)\|", r"len(\1)", expr)
+    expr = re.sub(r"(?<![A-Za-z_\d])(\d+)(?=[A-Za-z(])", r"\1*", expr)  # 3N -> 3*N
     while pos < len(expr):
         m = EXPR_TOKEN.match(expr, pos)
         if m is None:
             return None
         t = m.group(0)
         pos = m.end()
-        if t in ("min", "max") or re.fullmatch(r"\d+|\*\*|[-+*/(),]", t):
+        if t in ("min", "max", "len") or re.fullmatch(r"\d+|\*\*|[-+*/(),]", t):
             out.append("//" if t == "/" else t)
         elif loop_var is not None and t in ("i", "j", "k"):
             out.append(loop_var)
@@ -228,7 +323,7 @@ def expr_to_py(expr: str, loop_var: str | None = None) -> str | None:
 
 
 def names_in(py_expr: str) -> set[str]:
-    return {t for t in re.findall(r"@?[A-Za-z_][A-Za-z0-9_]*", py_expr) if t not in ("min", "max")}
+    return {t for t in re.findall(r"@?[A-Za-z_][A-Za-z0-9_]*", py_expr) if t not in ("min", "max", "len")}
 
 
 def split_top(s: str) -> list[str]:
@@ -260,12 +355,31 @@ class Var:
     len_lo: str | None = None
     len_hi: str | None = None
     is_size: bool = False
+    perm: bool = False  # 1..n の順列
+    order: str | None = None  # uniq（相異なる）/ near（隣どうしが異なる）/ up（広義の昇順）/ strict（狭義の昇順）
+    few: bool = False  # テストケースの個数
+    order_text: str = ""  # perm / order の、問題文の書き方
+
+
+@dataclass
+class Cond:
+    """変数どうしの条件（U_i != V_i など）。作り直して満たさせる"""
+
+    text: str  # 問題文の書き方（コメント用）
+    names: list[str]  # Python 名
+    expr: str  # names を引数とみなした Python の条件式（i は 1 始まりの添字）
 
 
 class Model:
     def __init__(self) -> None:
         self.vars: dict[str, Var] = {}
         self.notes: list[str] = []  # 自動では反映していない制約
+        self.done: list[str] = []  # 値の作り方に反映した制約（上下限以外）
+        self.conds: list[Cond] = []
+        self.pairs: list[tuple[str, list[str]]] = []  # (R_i, C_i) は相異なる
+        self.is_tree = False
+        self.graph_text = ""
+        self.simple_text = ""  # 単純グラフという条件の書き方
 
     def var(self, name: str) -> Var:
         key = py_name(name)
@@ -274,19 +388,45 @@ class Model:
         return self.vars[key]
 
 
+LOOP_PREFIX = re.compile(
+    r"^\s*(?:各[^\s、<]{1,6}?(?:について|において|では)|(?:種類|タイプ)\s*<var>\d+</var>\s*の(?:クエリ|質問|操作)(?:について|において|では))\s*、?\s*")
+DISTINCT = re.compile(r"^\s*は、?\s*(?:すべて|全て|互いに|それぞれ|どの\s*2\s*つも)*\s*相?異なる。?\s*$")
+
+
+def is_range(tex: str) -> bool:
+    """「1 <= i <= N」「i != j」のような、添字の範囲だけを書いた式か"""
+    rel = to_relation_text(tex.strip().strip("()"))
+    pieces = [re.split(r"<=|<|!=", x) for x in split_top(rel)]
+    return any(len(p) > 1 for p in pieces) and all(any(re.fullmatch(r"[ijkq]", t) for t in p) for p in pieces)
+
+
+def strip_range(item: str) -> str:
+    """制約の末尾の「(1 <= i <= N)」を取る（別の <var> でも、同じ <var> の中でもよい）"""
+    m = re.fullmatch(r"(.*</var>)\s*[（(]?\s*<var>([^<]*)</var>\s*[)）]?\s*", item, re.S)
+    if m and is_range(html.unescape(m[2])):
+        item = m[1]
+    m = re.fullmatch(r"(.*?)(?:\\ |~|\\quad|\s)*\(([^()]*)\)\s*</var>\s*", item, re.S)
+    if m and is_range(html.unescape(m[2])):
+        item = m[1] + "</var>"
+    return item
+
+
 def parse_constraints(model: Model, items: list[str]) -> None:
     for item in items:
+        full = re.sub(r"\s+", " ", strip_tags(item)).strip()
+        item = strip_range(LOOP_PREFIX.sub("", item))
+        item = re.sub(r"^\s*<var>\s*i\s*\\neq?\s*j\s*</var>\s*(?:ならば|のとき)、?\s*", "", item)
         text = strip_tags(item).strip()
         tex_parts = [html.unescape(v) for v in re.findall(r"<var>(.*?)</var>", item)]
         codes = [html.unescape(c) for c in re.findall(r"<code>(.*?)</code>", item)]
-        whole_var = len(tex_parts) == 1 and strip_tags(item).strip() == tex_parts[0].strip()
-        handled = False
+        whole_var = len(tex_parts) == 1 and text == tex_parts[0].strip()
         if whole_var:
-            handled = parse_relation(model, to_relation_text(tex_parts[0]))
+            handled = parse_relation(model, to_relation_text(tex_parts[0]), full)
         else:
-            handled = parse_text_constraint(model, text, tex_parts, codes)
-        if not handled and not re.search(r"整数|^\s*$", text):
-            model.notes.append(re.sub(r"\s+", " ", text))
+            handled = parse_text_constraint(model, item, text, full, tex_parts, codes)
+        # 個数は小さくするので、「N の総和は 2*10^5 以下」は必ず満たす
+        if not handled and not re.search(r"整数|^\s*$|総和は.*以下", text):
+            model.notes.append(full)
 
 
 def split_names(part: str) -> list[str] | None:
@@ -296,9 +436,75 @@ def split_names(part: str) -> list[str] | None:
     return None
 
 
-def parse_relation(model: Model, rel: str) -> bool:
-    if "!=" in rel:
+def loop_subscript(name: str) -> str | None:
+    """A_i -> "i"、A_{i+1} -> "i+1"。添字が無い・数字・2 つ以上なら None"""
+    subs = subscripts(name)
+    return subs[0] if len(subs) == 1 and not subs[0].isdigit() else None
+
+
+def parse_not_equal(model: Model, rel: str, text: str) -> bool:
+    sides = rel.split("!=")
+    if len(sides) != 2:
         return False
+    pair = rf"\(({NAME}),({NAME})\)"
+    a, b = re.fullmatch(pair, sides[0]), re.fullmatch(pair, sides[1])
+    if a and b and (base_name(a[1]), base_name(a[2])) == (base_name(b[1]), base_name(b[2])):  # (R_i,C_i) != (R_j,C_j)
+        model.pairs.append((text, [model.var(a[1]).name, model.var(a[2]).name]))
+        return True
+    left, right = split_names(sides[0]), split_names(sides[1])
+    if left is None:
+        return False
+    if right is None or any(re.fullmatch(r"[ijkq]", x) for x in right):
+        e = expr_to_py(sides[1], "i")
+        if e is None or "@" in e:
+            return False
+        for x in left:  # A_i != 0, A_i != i
+            v = model.var(x)
+            model.conds.append(Cond(text, [v.name], f"{v.name} != {e}"))
+        return True
+    if len(left) != 1 or len(right) != 1:
+        return False
+    x, y = left[0], right[0]
+    i, j = loop_subscript(x), loop_subscript(y)
+    if base_name(x) == base_name(y) and i is not None and j is not None:
+        model.var(x).order = "near" if j in (f"{i}+1", f"{i}-1") or i in (f"{j}+1", f"{j}-1") else "uniq"
+        model.var(x).order_text = text
+        return True
+    if i == j and len(subscripts(x)) < 2:
+        vx, vy = model.var(x), model.var(y)
+        model.conds.append(Cond(text, [vx.name, vy.name], f"{vx.name} != {vy.name}"))
+        return True
+    return False
+
+
+def parse_sorted(model: Model, rel: str, text: str) -> bool:
+    """0 <= X_1 < X_2 < ... < X_N <= 10^9"""
+    m = re.fullmatch(rf"(?:(.+?)(<=|<))?({NAME})(<=|<)(?:{NAME}(?:<=|<))*(?:\\[lc]?dots|\.\.\.)(?:<=|<)({NAME})(?:(<=|<)(.+))?", rel)
+    if m is None or base_name(m[3]) != base_name(m[5]):
+        return False
+    v = model.var(f"{base_name(m[3])}_i")
+    v.order, v.order_text = ("strict" if m[4] == "<" else "up"), text
+    lo, hi = expr_to_py(m[1]) if m[1] else None, expr_to_py(m[7]) if m[7] else None
+    if lo is not None:
+        v.los.append(lo if m[2] == "<=" else f"{lo}+1")
+    if hi is not None:
+        v.his.append(hi if m[6] == "<=" else f"{hi}-1")
+    return True
+
+
+def parse_relation(model: Model, rel: str, text: str) -> bool:
+    if "!=" in rel:
+        return parse_not_equal(model, rel, text)
+    if parse_sorted(model, rel, text):
+        return True
+    m = re.fullmatch(rf"({NAME})\\in(?:\\lbrace|\\\{{)([-\d,]+)(?:\\rbrace|\\\}})", rel)
+    if m:  # t_i は {0, 1} のどれか
+        values = sorted(int(x) for x in m[2].split(","))
+        if values != list(range(values[0], values[-1] + 1)):
+            return False
+        model.var(m[1]).los.append(str(values[0]))
+        model.var(m[1]).his.append(str(values[-1]))
+        return True
     m = re.fullmatch(rf"({NAME})=(-?[\w*()+]+)", rel)
     if m:
         e = expr_to_py(m.group(2))
@@ -317,6 +523,18 @@ def parse_relation(model: Model, rel: str) -> bool:
     parts, ops = tokens[0::2], tokens[1::2]
     if len(parts) < 2:
         return False
+    if len(parts) == 3 and all(re.fullmatch(r"\|\w+\|", x) for x in split_top(parts[1])):  # 1 <= |S_i| <= 10
+        for x in split_top(parts[1]):
+            v = model.var(x.strip("|"))
+            v.kind = "string"
+            v.len_lo, v.len_hi = expr_to_py(parts[0]), expr_to_py(parts[2])
+        return True
+    m = re.fullmatch(rf"({NAME})\*({NAME})", parts[-2])
+    top = expr_to_py(parts[-1])
+    if m and top is not None and (const_value(top) or 0) >= 64:  # H*W <= 5*10^5。小さくするので積は必ず収まる
+        for x in (m[1], m[2]):
+            model.var(x).his.append(top)
+        return True
     found = False
     for k, part in enumerate(parts):
         names = split_names(part)
@@ -325,11 +543,21 @@ def parse_relation(model: Model, rel: str) -> bool:
         for name in names:
             v = model.var(name)
             loop = "i" if subscripts(name) and not all(x.isdigit() for x in subscripts(name)) else None
-            if loop and any(subscripts(x) and not all(d.isdigit() for d in subscripts(x))
-                            for j, p in enumerate(parts) if j != k for x in (split_names(p) or [])):
-                note = f"{rel} の大小関係（要素どうし）"
-                if note not in model.notes:
-                    model.notes.append(note)
+            if loop and k + 1 < len(parts):
+                for other in split_names(parts[k + 1]) or []:
+                    if loop_subscript(other) is None:
+                        continue
+                    if base_name(other) == base_name(name):  # A_i <= A_{i+1}
+                        v.order, v.order_text = ("up" if ops[k] == "<=" else "strict"), text
+                    else:
+                        w = model.var(other)
+                        model.conds.append(Cond(f"{rel} の大小関係（要素どうし）", [v.name, w.name], f"{v.name} {ops[k]} {w.name}"))
+                    found = True
+            if loop is None:  # 1 <= c_i <= M: 配列の要素との関係は、その外側の定数で代える
+                inner = [j for j, x in enumerate(parts) if j != k and any(loop_subscript(y) for y in split_names(x) or [])]
+                outer = [j for j in range(k) if j not in inner]
+                if k - 1 in inner and outer and (e := expr_to_py(parts[outer[-1]])) is not None and "@" not in e:
+                    v.los.append(e)
             if k > 0:
                 e = expr_to_py(parts[k - 1], loop)
                 if e is not None and len(split_names(parts[k - 1]) or []) <= 1 and (loop or "@" not in e):
@@ -346,46 +574,87 @@ def parse_relation(model: Model, rel: str) -> bool:
 CHAR_CLASSES = [("英小文字", "abc"), ("英大文字", "ABC"), ("数字", "012")]
 
 
-def parse_text_constraint(model: Model, text: str, tex_parts: list[str], codes: list[str]) -> bool:
+def parse_text_constraint(model: Model, item: str, text: str, full: str, tex_parts: list[str], codes: list[str]) -> bool:
+    if re.search(r"グラフ.*木", text):
+        model.is_tree = True
+        model.graph_text = full
+        return True
+    if re.search(r"グラフ.*単純", text):
+        model.simple_text = full
+        return "連結" not in text
     if not tex_parts:
         return False
     subject = normalize_tex(tex_parts[0])
+    marked = html.unescape(re.sub(r"<[^>]+>", "", re.sub(r"<var>(.*?)</var>", "\x00\\1\x01", item))).strip()
+
+    m = re.fullmatch(r"\x00([^\x01]*)\x01\s*は、?\s*\x00([^\x01]*)\x01\s*以上\s*\x00([^\x01]*)\x01\s*以下の(整数|偶数|奇数)", marked)
+    if m:  # Q は 1 以上 2*10^5 以下の整数
+        return parse_relation(model, to_relation_text(f"{m[2]} \\leq {m[1]} \\leq {m[3]}"), full) and parity(model, subject, m[4], full)
+    m = re.fullmatch(r"\x00([^\x01]*)\x01\s*は、?\s*\x00([^\x01]*)\x01\s*を満たす(整数|偶数|奇数)", marked)
+    if m:  # N は 1 <= N <= 100 を満たす整数
+        return parse_relation(model, to_relation_text(m[2]), full) and parity(model, subject, m[3], full)
+    m = re.fullmatch(r"\x00(\w+)\x01\s*の長さは、?\s*\x00([^\x01]*)\x01\s*以上\s*\x00([^\x01]*)\x01\s*以下", marked)
+    if m:  # S の長さは 1 以上 10 以下
+        return parse_relation(model, to_relation_text(f"{m[2]} \\leq |{m[1]}| \\leq {m[3]}"), full)
+    if re.search(r"(タイプ|種類).*(いずれか|どちらか)", text):
+        return True
+    m = re.fullmatch(r"\x00[^\x01]*\x01\s*は(偶数|奇数)", marked)
+    if m:
+        return parity(model, subject, m[1], full)
+
+    bases = list(dict.fromkeys(base_name(x) for x in re.findall(NAME, re.sub(r"\\[a-z]+", "", subject))))
+    rest = marked[marked.find("\x01") + 1 :]
+    if "順列" in rest and len(bases) == 1 and rest.lstrip().startswith("は"):
+        v = model.var(f"{bases[0]}_i")
+        v.perm, v.order_text = True, full
+        return True
+    if DISTINCT.match(rest):
+        if len(bases) == 1:
+            v = model.var(f"{bases[0]}_i")
+            v.order, v.order_text = "uniq", full
+            return True
+        if len(bases) == 2 and subject.startswith("("):
+            model.pairs.append((full, [model.var(f"{b}_i").name for b in bases]))
+            return True
+        return False
+
     names = [n.strip() for n in split_top(subject)]
     if not all(re.fullmatch(NAME, n) for n in names):
         # "|S|" の長さ制約
-        m = re.fullmatch(r"(.*?)<=\|(\w+)\|<=(.*)", to_relation_text(tex_parts[0]))
-        if m:
-            v = model.var(m.group(2))
-            v.kind = "string"
-            v.len_lo, v.len_hi = expr_to_py(m.group(1)), expr_to_py(m.group(3))
-            return True
-        return False
+        return "|" in subject and parse_relation(model, to_relation_text(tex_parts[0]), full)
     chars = None
     for word, cs in CHAR_CLASSES:
         if word in text:
             chars = (chars or "") + cs
-    if codes and re.search(r"のみ|からなる|か|いずれか|のどちらか|である", text):
-        chars = "".join(dict.fromkeys(c for code in codes for c in code if len(code) == 1)) or chars
+    if codes and re.search(r"のみ|からなる|か|いずれか|のどちらか|または|である", text):
+        both = re.search(r"(?:英小文字|英大文字|数字)\s*(?:と|及び|および|または|か|、)\s*<code>", item)  # 「英小文字および * からなる」
+        chars = "".join(dict.fromkeys((chars or "" if both else "") + "".join(c for c in codes if len(c) == 1))) or chars
     is_string = "文字列" in text
     if chars is None and not is_string:
         return False
+    if re.search(r"含まれる|含む|現れる", text):  # 「S には 1 が 1 つ以上含まれる」は文字の種類の話ではない
+        return False
+    lo, hi = string_length(marked) if is_string else (None, None)
     for name in names:
         v = model.var(name)
         v.chars = chars
         v.kind = "string" if is_string else "char"
-    if is_string:
-        lo, hi = string_length(text, tex_parts)
-        for name in names:
-            v = model.var(name)
+        if lo is not None or hi is not None:
             v.len_lo, v.len_hi = lo, hi
     return True
 
 
-def string_length(text: str, tex_parts: list[str]) -> tuple[str | None, str | None]:
-    """「長さ N の」「長さ 1 以上 10 以下の」を読む（tex_parts は <var> の中身を順に並べたもの）"""
-    marked = text
-    for t in tex_parts:
-        marked = marked.replace(html.unescape(t), "\x00" + t + "\x01", 1)
+def parity(model: Model, subject: str, word: str, text: str) -> bool:
+    if word != "整数":
+        if not re.fullmatch(NAME, subject):
+            return False
+        v = model.var(subject)
+        model.conds.append(Cond(text, [v.name], f"{v.name} % 2 == {int(word == '奇数')}"))
+    return True
+
+
+def string_length(marked: str) -> tuple[str | None, str | None]:
+    """「長さ N の」「長さ 1 以上 10 以下の」を読む（<var> の中身は \\x00 と \\x01 で囲んである）"""
     m = re.search(r"長さ\s*(?:が\s*)?\x00(.*?)\x01\s*以上\s*\x00(.*?)\x01\s*以下", marked)
     if m:
         return expr_to_py(to_relation_text(m.group(1))), expr_to_py(to_relation_text(m.group(2)))
@@ -406,18 +675,30 @@ VDOTS = {"\\vdots", "⋮", ":"}
 
 @dataclass
 class Item:
-    kind: str  # scalars / array / rows / grid / matrix / todo
+    kind: str  # scalars / array / line / rows / grid / matrix / loop / todo
     names: list[str] = field(default_factory=list)  # 問題の変数名
     start: str = "1"
     end: str = "1"
     cols: str = "1"
     raw: str = ""
+    forms: list[list["Item"]] = field(default_factory=list)  # loop: 1 件の形式の候補（クエリの種類ごと）
 
 
 def split_concat(token: str) -> list[str]:
     """'S_{1,1}S_{1,2}\\dots S_{1,W}' のように 1 つの <var> に詰めた行を分ける"""
     parts = re.findall(rf"\\[a-z]+|\.\.\.|{NAME}", token)
     return parts if len(parts) > 1 else [token]
+
+
+def parse_input(blocks: list[list[list[str]]]) -> list[Item]:
+    """「入力」の <pre> 全部。1 つ目に query_i や case_i があれば、2 つ目以降をその形式として読む"""
+    items = parse_format(blocks[0])
+    forms = [parse_format(b) for b in blocks[1:]]
+    if forms and all(f and all(it.kind != "todo" for it in f) for f in forms):
+        for it in items:
+            if it.kind == "todo" and it.names:
+                it.kind, it.forms = "loop", forms
+    return items
 
 
 def parse_format(lines: list[list[str]]) -> list[Item]:
@@ -452,9 +733,14 @@ def parse_format(lines: list[list[str]]) -> list[Item]:
                     i = j + 2
                     continue
         if any(t in ELLIPSIS for t in toks):
-            item = horizontal_item(toks)
+            item, used = fixed_rows_item(flat[i:], concat[i])  # 行数が決まっている盤面
+            if item is not None:
+                items.append(item)
+                i += used
+                continue
+            item = horizontal_item(toks, concat[i])
             items.append(item if item is not None else Item("todo", raw=raw))
-        elif all(re.fullmatch(NAME, t) for t in toks):
+        elif all(re.fullmatch(rf"{NAME}|\d+", t) for t in toks):  # 数字はクエリの種類
             items.append(Item("scalars", names=toks, raw=raw))
         else:
             items.append(Item("todo", raw=raw))
@@ -466,13 +752,33 @@ def same_shape(a: list[str], b: list[str]) -> bool:
     return len(a) == len(b) and all(base_name(x) == base_name(y) for x, y in zip(a, b))
 
 
-def horizontal_item(toks: list[str]) -> Item | None:
+def fixed_rows_item(rows: list[list[str]], concat: bool) -> tuple[Item | None, int]:
+    """S_{1,1}S_{1,2}...S_{1,W} / S_{2,1}...S_{2,W} のように、\\vdots を使わず全部の行を書いた盤面 -> (Item, 行数)"""
+    head: tuple[str, str] | None = None
+    used = 0
+    for row in rows:
+        names = [t for t in row if t not in ELLIPSIS]
+        if not names or len(names) == len(row) or len({base_name(n) for n in names}) != 1:
+            break
+        first, last = subscripts(names[0]), subscripts(names[-1])
+        if len(first) != 2 or len(last) != 2 or first[0] != str(used + 1) or last[0] != first[0]:
+            break
+        if head is not None and head != (base_name(names[0]), last[1]):
+            break
+        head = (base_name(names[0]), last[1])
+        used += 1
+    if head is None:
+        return None, 0
+    return Item("grid" if concat else "matrix", names=[head[0]], start="1", end=str(used), cols=head[1]), used
+
+
+def horizontal_item(toks: list[str], concat: bool = False) -> Item | None:
     names = [t for t in toks if t not in ELLIPSIS]
     if not names or len({base_name(n) for n in names}) != 1:
         return None
     first, last = subscripts(names[0]), subscripts(names[-1])
     if len(first) == 1 and len(last) == 1:
-        return Item("array", names=[base_name(names[0])], start=first[0], end=last[0])
+        return Item("line" if concat else "array", names=[base_name(names[0])], start=first[0], end=last[0])
     return None
 
 
@@ -491,7 +797,7 @@ def vertical_item(first: list[str], last: list[str], concat: bool) -> Item | Non
         return None
     s0, s1 = subscripts(first[0]), subscripts(last[0])
     if len(s0) == 1 and len(s1) == 1:
-        if base_name(first[0]).lower() == "query":
+        if base_name(first[0]).lower() in ("query", "case", "test", "testcase"):
             return Item("todo", names=[first[0]], start=s0[0], end=s1[0])
         return Item("rows", names=[base_name(t) for t in first], start=s0[0], end=s1[0])
     return None
@@ -513,38 +819,86 @@ def count_expr(start: str, end: str) -> str | None:
     return f"{e} - {s} + 1"
 
 
-def build_body(items: list[Item], model: Model, url: str) -> str:
+def build_body(items: list[Item], model: Model, source: str) -> str:
     mark_sizes(items, model)
-    order = scalar_order(items)
     r = Resolver(model)
-    lines = [f"# ---- ここから問題ごと（scripts/gen-init が {url} の入力形式と制約から生成）----"]
+    gen, out = emit(items, model, r)
+
+    # 使わずに残った条件（入力形式に出てこない変数のものなど）は手で直す側に回す
+    left = [c.text for c in model.conds] + [t for t, _ in model.pairs] + [model.simple_text]
+    left += [v.order_text for v in model.vars.values()] + [model.graph_text if model.is_tree else ""]
+    lines = [f"# ---- ここから問題ごと（scripts/gen-init が {source} の入力形式と制約から生成）----"]
+    notes = list(dict.fromkeys(t for t in r.todos + model.notes + left if t))
+    done = [t for t in dict.fromkeys(model.done) if t not in notes]
+    if notes:
+        lines.append("# TODO: 次は自動では反映していない。必要なら直すか、出力の前に assert で条件を書く（満たさない入力は捨てられる）")
+        lines += [f"#   - {t}" for t in notes]
+    if done:
+        lines.append("# 次の条件は反映してある")
+        lines += [f"#   - {t}" for t in done]
+    lines += gen + [""] + out
+    return "\n".join(lines) + "\n"
+
+
+def emit(items: list[Item], model: Model, r: Resolver) -> tuple[list[str], list[str]]:
+    """(値を作る行, 出力する行)"""
     gen: list[str] = []
     out: list[str] = []
-
-    for name in order:
+    for name in scalar_order(items):
         v = model.var(name)
         gen.append(f"{v.name} = {r.value_expr(v)}")
         r.defined.add(v.name)
+        gen += scalar_conds(model, r, v.name)
 
     for it in items:
         if it.kind == "scalars":
-            out.append("print(" + ", ".join(model.var(n).name for n in it.names) + ")")
-        elif it.kind == "array":
+            out.append("print(" + ", ".join(n if n.isdigit() else model.var(n).name for n in it.names) + ")")
+        elif it.kind in ("array", "line"):
             v = model.var(it.names[0])
             s, e = expr_to_py(it.start), expr_to_py(it.end)
             if s is None or e is None:
-                r.todos.append(f"配列 {it.raw} の長さを読めなかった")
+                r.todos.append(f"配列 {it.names[0]} の長さを読めなかった")
+                out.append(f"# TODO: {it.names[0]} を出力する")
                 continue
-            gen.append(f"{v.name} = [{r.elem_expr(v)} for i in range({s}, {e} + 1)]")
+            if it.kind == "line":  # S_1S_2...S_N（空白なし）
+                gen.append(f"{v.name} = string({count_expr(it.start, it.end)}, {v.chars or '01'!r})")
+                out.append(f"print({v.name})")
+                continue
+            if v.perm:
+                gen.append(f"{v.name} = perm({count_expr(it.start, it.end)})")
+                mark_done(model, v)
+            else:
+                gen.append(f"{v.name} = [{r.elem_expr(v)} for i in range({s}, {e} + 1)]")
+                gen += element_conds(model, r, [v], s, e)
             out.append(f"print(*{v.name})")
         elif it.kind == "rows":
             n = count_expr(it.start, it.end)
             if n is None:
                 r.todos.append(f"{it.raw} の行数を読めなかった")
+                out.append(f"# TODO: {it.raw} の行を出力する")
                 continue
             vs = [model.var(x) for x in it.names]
-            for v in vs:
-                gen.append(f"{v.name} = [{r.elem_expr(v)} for i in range(1, {n} + 1)]")
+            m = re.fullmatch(r"(\w+)\s*-\s*1", n)
+            if model.is_tree and m and len(vs) >= 2:
+                gen.append(f"edges = tree({m[1]})")
+                gen += [f"{v.name} = [e[{k}] for e in edges]" for k, v in enumerate(vs[:2])]
+                model.is_tree = False
+                model.done.append(model.graph_text)
+                ends = {v.name for v in vs[:2]}
+                model.conds = [c for c in model.conds if set(c.names) != ends]  # tree は u < v で返す
+                vs_new = vs[2:]
+            else:
+                vs_new = vs
+            for v in vs_new:
+                gen.append(f"{v.name} = perm({n})" if v.perm else f"{v.name} = [{r.elem_expr(v)} for i in range(1, {n} + 1)]")
+                if v.perm:
+                    mark_done(model, v)
+            gen += element_conds(model, r, vs_new, "1", n)
+            if model.simple_text and len(vs) >= 2:
+                u, w = vs[0].name, vs[1].name
+                gen.append(f"assert len({{frozenset(e) for e in zip({u}, {w})}}) == {n} and all(a != b for a, b in zip({u}, {w}))  # 単純")
+                model.done.append(model.simple_text)
+                model.simple_text = ""
             cols = ", ".join(f"{v.name}[i]" for v in vs)
             out.append(f"for i in range({n}):\n    print({cols})")
         elif it.kind in ("grid", "matrix"):
@@ -552,6 +906,7 @@ def build_body(items: list[Item], model: Model, url: str) -> str:
             h, w = count_expr(it.start, it.end), expr_to_py(it.cols)
             if h is None or w is None:
                 r.todos.append(f"{it.raw} の大きさを読めなかった")
+                out.append(f"# TODO: {it.raw} の行を出力する")
                 continue
             if it.kind == "grid" or v.kind == "char":
                 gen.append(f"{v.name} = grid({h}, {w}, {v.chars or '.#'!r})")
@@ -559,6 +914,8 @@ def build_body(items: list[Item], model: Model, url: str) -> str:
             else:
                 gen.append(f"{v.name} = [[{r.elem_expr(v)} for _ in range({w})] for _ in range({h})]")
                 out.append(f"for row in {v.name}:\n    print(*row)")
+        elif it.kind == "loop" and (n := count_expr(it.start, it.end)) is not None:
+            out += emit_loop(it, n, model, r)
         else:
             what = it.names[0] if it.names else it.raw
             r.todos.append(f"「{what}」の行は形式を読み取れないので手で書く（例: クエリ）")
@@ -567,20 +924,114 @@ def build_body(items: list[Item], model: Model, url: str) -> str:
                 out.append(f"for _ in range({n}):\n    print()  # TODO: クエリを 1 行出す")
             else:
                 out.append(f"# TODO: {it.raw} を出力する")
+    return gen, out
 
-    notes = list(dict.fromkeys(r.todos + model.notes))
-    if notes:
-        lines.append("# TODO: 次は自動では反映していない。必要なら直すか、出力の前に assert で条件を書く（満たさない入力は捨てられる）")
-        lines += [f"#   - {t}" for t in notes]
-    lines += gen + [""] + out
-    return "\n".join(lines) + "\n"
+
+def indent(lines: list[str], depth: int) -> list[str]:
+    return [" " * 4 * depth + x for line in lines for x in line.split("\n") if x.strip()]
+
+
+def emit_loop(it: Item, n: str, model: Model, r: Resolver) -> list[str]:
+    """クエリやテストケース: 1 件ずつ値を作りながら出力する"""
+    out = [f"for i in range(1, {n} + 1):"]
+    before = set(r.defined)
+    conds, pairs, tree_, simple = list(model.conds), list(model.pairs), model.is_tree, model.simple_text
+    if len(it.forms) > 1:
+        out.append(f"    kind = rnd(1, {len(it.forms)})")
+    for k, form in enumerate(it.forms, 1):
+        # 条件は種類ごとに使う（最後の種類まで残ったものだけを TODO に回す）
+        keep = (list(model.conds), list(model.pairs))
+        model.conds, model.pairs, model.is_tree, model.simple_text = list(conds), list(pairs), tree_, simple
+        gen, body = emit(form, model, r)
+        r.defined = set(before)
+        if len(it.forms) > 1:
+            out.append(f"    {'if' if k == 1 else 'elif'} kind == {k}:")
+        out += indent(gen + body, 2 if len(it.forms) > 1 else 1)
+        if k > 1:
+            model.conds = [c for c in model.conds if c in keep[0]]
+            model.pairs = [c for c in model.pairs if c in keep[1]]
+    return out
+
+
+def mark_done(model: Model, v: Var) -> None:
+    if v.order_text:
+        model.done.append(v.order_text)
+        v.order_text = ""
+
+
+def take_conds(model: Model, usable: set[str], must: set[str]) -> list[Cond]:
+    """usable の変数だけで書けて must のどれかを含む条件を取り出す"""
+    hit = [c for c in model.conds if set(c.names) <= usable and set(c.names) & must]
+    model.conds = [c for c in model.conds if c not in hit]
+    model.done += [c.text for c in hit]
+    return hit
+
+
+def cond_code(conds: list[Cond], remake: dict[str, str], at: str) -> str:
+    """conds をまとめて満たさせる fix(...) の 1 行。at は "[i - 1]" か "" """
+    names = list(dict.fromkeys(n for c in conds for n in c.names))
+    ok = " and ".join(dict.fromkeys(c.expr for c in conds))
+    now = ", ".join(f"{n}{at}" for n in names) + ("," if len(names) == 1 else "")
+    new = ", ".join(remake[n].replace("val(", "near(") for n in names) + ("," if len(names) == 1 else "")
+    return f"{now} = fix(({now}), lambda {', '.join(names)}: {ok}, lambda: ({new}))"
+
+
+def scalar_conds(model: Model, r: Resolver, name: str) -> list[str]:
+    conds = take_conds(model, r.defined, {name})
+    return [cond_code(conds, {n: r.value_expr(model.vars[n]) for c in conds for n in c.names}, "")] if conds else []
+
+
+def element_conds(model: Model, r: Resolver, vs: list[Var], start: str, end: str) -> list[str]:
+    """配列（同じ行に並ぶ配列）の要素どうしの条件を満たさせる行"""
+    out: list[str] = []
+    names = {v.name for v in vs}
+    at = "[i - 1]" if start == "1" else f"[i - {start}]"
+    conds = take_conds(model, names, names)
+    taken = list(conds)
+    while conds:  # 変数を共有する条件はまとめて直す
+        group, rest = [conds[0]], conds[1:]
+        while more := [c for c in rest if set(c.names) & {n for g in group for n in g.names}]:
+            group += more
+            rest = [c for c in rest if c not in more]
+        remake = {v.name: r.elem_expr(v) for v in vs}
+        out.append(f"for i in range({start}, {end} + 1):\n    {cond_code(group, remake, at)}")
+        conds = rest
+    for v in vs:
+        if v.order is None:
+            continue
+        lo, hi = r.bound(v, "lo", {"i"}), r.bound(v, "hi", {"i"})
+        own = [c for c in taken if v.name in c.names]  # ほかの配列と関係する条件があると、後から値を変えられない
+        plain = (v.kind == "int" and lo and hi and not {"i"} & (names_in(lo) | names_in(hi))
+                 and all(c.names == [v.name] and "i" not in names_in(c.expr) for c in own))
+        if v.order == "near":
+            if not plain or own:
+                continue
+            out.append(f"for i in range(1, len({v.name})):\n    {v.name}[i], = fix(({v.name}[i],), "
+                       f"lambda x: x != {v.name}[i - 1], lambda: (near({lo}, {hi}),))")
+        elif v.order == "up":
+            out.append(f"{v.name}.sort()")
+        else:
+            ok = f", lambda {v.name}: {' and '.join(c.expr for c in own)}" if own else ""
+            out.append(f"{v.name} = uniq({v.name}, {lo}, {hi}{ok})" if plain else f"assert len(set({v.name})) == len({v.name})")
+            if v.order == "strict":
+                out.append(f"{v.name}.sort()")
+        mark_done(model, v)
+    for pair in [p for p in model.pairs if set(p[1]) <= names]:
+        out.append(f"assert len(set(zip({', '.join(pair[1])}))) == len({pair[1][0]})")
+        model.pairs.remove(pair)
+        model.done.append(pair[0])
+    return out
 
 
 def mark_sizes(items: list[Item], model: Model) -> None:
     """個数（配列の長さ・行数・グリッドの大きさ・文字列の長さ）や、他の値の上下限に使われる変数は小さくする"""
     used: set[str] = set()
     for it in items:
-        if it.kind in ("array", "rows", "grid", "matrix", "todo"):
+        for form in it.forms:
+            mark_sizes(form, model)
+        if it.kind == "loop" and base_name(it.names[0]).lower() != "query" and re.fullmatch(NAME, it.end):
+            model.var(it.end).few = True
+        if it.kind != "scalars":
             for expr in (it.end, it.cols):
                 e = expr_to_py(expr)
                 if e is not None:
@@ -597,7 +1048,7 @@ def scalar_order(items: list[Item]) -> list[str]:
     names: list[str] = []
     for it in items:
         if it.kind == "scalars":
-            names += [n for n in it.names if n not in names]
+            names += [n for n in it.names if n not in names and not n.isdigit()]
     return names
 
 
@@ -657,6 +1108,8 @@ class Resolver:
             self.todos.append(f"{v.name} の{'下限' if lo is None else '上限'}を読めなかったので仮の値にした")
             lo = lo or "1"
             hi = hi or (f"{lo} + SIZE_MAX - 1" if v.is_size else f"{lo} + 10")
+        if v.few:
+            return f"{lo} if SMALL else size({lo}, {hi})"
         return f"{'size' if v.is_size else 'val'}({lo}, {hi})"
 
     def elem_expr(self, v: Var) -> str:
@@ -686,17 +1139,36 @@ class Resolver:
 
 
 def generate_body(url: str) -> str:
-    ja = japanese_part(fetch(url))
-    lines = input_lines(ja)
-    if not lines:
+    return body_from_html(fetch(url), url)
+
+
+def body_from_html(page: str, source: str) -> str:
+    """1 問ぶんの HTML -> gen.py の問題ごとの部分"""
+    ja = japanese_part(page)
+    blocks = input_blocks(ja)
+    if not blocks or not blocks[0]:
         raise ValueError("入力形式が見つからない")
     model = Model()
-    items = parse_format(lines)
-    for it in items:  # 形式に出てくる変数を先に登録（制約に無くても扱えるように）
-        for n in it.names:
-            model.var(n)
+    items = parse_input(blocks)
+    register(items, model)
     parse_constraints(model, constraint_items(ja))
-    return build_body(items, model, url)
+    body = build_body(items, model, source)
+    try:
+        compile(body, "gen.py", "exec")
+    except SyntaxError as e:
+        raise ValueError(f"制約の式を読み取れない: {(e.text or '').strip()}") from e
+    return body
+
+
+def register(items: list[Item], model: Model) -> None:
+    """形式に出てくる変数を先に登録（制約に無くても扱えるように）"""
+    for it in items:
+        if it.kind != "loop":
+            for n in it.names:
+                if not n.isdigit():
+                    model.var(n)
+        for form in it.forms:
+            register(form, model)
 
 
 # ---------------------------------------------------------------------------
@@ -725,10 +1197,66 @@ def companion_paths(src: Path) -> tuple[Path, Path]:
     return src.with_name(f"{src.stem}.gen.py"), src.with_name(f"{src.stem}.brute.cpp")
 
 
+def write_gen(gen_path: Path, make_body: Callable[[], str]) -> str:
+    """gen.py を作り、結果を 1 文で返す（呼ぶ前に、まだ無いことを確かめておく）"""
+    try:
+        body = make_body()
+        by_hand = re.search(r"^(?!# TODO: 次は).*# TODO", body, re.M)
+        note = "（手で書く行がある。TODO を確認）" if by_hand else "（反映できない制約がある。TODO を確認）" if "# TODO" in body else ""
+        status = f"入力形式と制約から生成{note}"
+    except (urllib.error.URLError, ValueError, OSError) as e:
+        body, status = FALLBACK_BODY, f"問題ページを読めなかった（{e}）ので例のまま（手で書く）"
+    gen_path.write_text(GEN_HEADER + body)
+    gen_path.chmod(0o755)
+    return status
+
+
+def is_untouched_example(gen_path: Path) -> bool:
+    return gen_path.read_text(errors="ignore").endswith(FALLBACK_BODY)
+
+
+def source_of(src: Path, label: str) -> Path:
+    """同じコンテストの別の問題の .cpp"""
+    return src.parent.parent / label / "main.cpp" if src.name == "main.cpp" else src.with_name(f"{label}.cpp")
+
+
+def from_html(page: str, src: Path) -> int:
+    """貼られた HTML から、.cpp がある問題の gen.py を作る。HTML は保存しない"""
+    problems = split_problems(page)
+    if not problems:
+        raise SystemExit("エラー: 問題文の HTML ではないようです。問題ページの「ソース」を表示して、全部選んでコピーしてください"
+                         "（ページの画面をそのままコピーしたものは読めません）")
+    contest, url = contest_of(page), problem_url(src)
+    m = PROBLEM_URL.search(url or "")
+    if contest is not None and m is not None and contest != m[1]:
+        raise SystemExit(f"エラー: 貼られた HTML は {contest} ですが、開いているファイルは {m[1]} です")
+    made = 0
+    for label, part in problems.items():
+        target = source_of(src, label)
+        if not target.exists():
+            continue
+        made += 1
+        gen_path = companion_paths(target)[0]
+        if gen_path.exists():
+            again = "例のままなので、消してからもう一度押すと作り直せる" if is_untouched_example(gen_path) else "既にあるので作らない"
+            print(f"{label}: {gen_path.name} は{again}")
+        else:
+            status = write_gen(gen_path, lambda: body_from_html(part, f"{contest or ''} の {label} 問題".strip()))
+            print(f"{label}: {gen_path.name} を作成: {status}")
+    if made == 0:
+        raise SystemExit(f"エラー: HTML にある問題（{', '.join(problems)}）の .cpp が見つかりません")
+    return 0
+
+
 def main(argv: list[str]) -> int:
     if len(argv) == 2 and argv[0] == "--print":
         print(generate_body(argv[1]), end="")
         return 0
+    if len(argv) == 3 and argv[0] == "--html":
+        src = Path(argv[2])
+        if not src.exists():
+            raise SystemExit(f"エラー: {src} がありません")
+        return from_html(sys.stdin.read() if argv[1] == "-" else Path(argv[1]).read_text(encoding="utf-8"), src)
     if len(argv) != 1:
         print(__doc__, file=sys.stderr)
         return 2
@@ -740,19 +1268,12 @@ def main(argv: list[str]) -> int:
 
     if gen_path.exists():
         print(f"gen.py: {gen_path} は既にあるので作らない")
-    else:
-        body, status = FALLBACK_BODY, "形式を読めなかったので例のまま（手で書く）"
-        if url is None:
-            status = "問題 URL が分からないので例のまま（手で書く）"
-        else:
-            try:
-                body = generate_body(url)
-                status = "入力形式と制約から生成（TODO を確認）" if "# TODO" in body else "入力形式と制約から生成"
-            except (urllib.error.URLError, ValueError, OSError) as e:
-                status = f"問題ページを読めなかった（{e}）ので例のまま（手で書く）"
-        gen_path.write_text(GEN_HEADER + body)
+    elif url is None:
+        gen_path.write_text(GEN_HEADER + FALLBACK_BODY)
         gen_path.chmod(0o755)
-        print(f"gen.py: {gen_path} を作成: {status}")
+        print(f"gen.py: {gen_path} を作成: 問題 URL が分からないので例のまま（手で書く）")
+    else:
+        print(f"gen.py: {gen_path} を作成: {write_gen(gen_path, lambda: generate_body(url))}")
 
     if brute_path.exists():
         print(f"brute.cpp: {brute_path} は既にあるので作らない")

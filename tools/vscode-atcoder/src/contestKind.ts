@@ -48,6 +48,19 @@ export const buildContestId = (kindId: string, value: string): ContestIdResult =
 export const canCreateForContest = (kindId: string): boolean =>
   CONTEST_KINDS.some((k) => k.id === kindId && k.input === "series");
 
+/**
+ * 開いているファイルのコンテストID。1 行目の問題 URL（あれば）を優先し、無ければフォルダから決める
+ * "contest/ABC/486/D.cpp" / "practice/ABC/486/D/main.cpp" -> "abc486"
+ */
+export const contestIdOf = (target: string, urlContest: string | undefined): string | undefined => {
+  if (urlContest !== undefined) return urlContest;
+  const m = /^(?:contest|practice)\/(ABC|ARC|AGC|AHC)\/(\d+)\//.exec(target);
+  return m && m[1] && m[2] ? `${m[1].toLowerCase()}${m[2]}` : undefined;
+};
+
+/** 全問題の問題文が 1 ページに入っているページ（HTML を 1 回コピーすれば全問題ぶん作れる） */
+export const tasksPrintUrl = (contestId: string): string => `https://atcoder.jp/contests/${contestId}/tasks_print`;
+
 /** contest/ の解答に対応する過去問（scripts/new <contestId> <label> で practice/ に取得するもの） */
 export type PracticeTask = {
   readonly contestId: string; // abc486

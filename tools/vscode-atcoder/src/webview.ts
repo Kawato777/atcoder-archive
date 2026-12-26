@@ -30,6 +30,9 @@ const STYLE = `
   pre { margin: 2px 0 6px; padding: 4px 6px; overflow-x: auto; white-space: pre;
         background: var(--vscode-textCodeBlock-background); font-family: var(--vscode-editor-font-family); }
   h4 { margin: 6px 0 0; font-weight: 600; }
+  .pair { display: grid; grid-template-columns: 28px minmax(0, 3fr) minmax(0, 2fr); gap: 0 6px; align-items: start;
+          padding: 4px 0; border-bottom: 1px solid var(--vscode-panel-border, transparent); }
+  .pair pre { margin: 0; }
   .mode-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px;
               margin: 0 -8px 6px; padding: 4px 8px; border-bottom: 1px solid var(--vscode-panel-border, transparent); }
   .mode-bar button { margin: 0; }

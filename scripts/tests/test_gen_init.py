@@ -104,6 +104,95 @@ class GenInitTest(unittest.TestCase):
         self.assertNotIn("入力は全て整数", b)
 
 
+    def test_fixed_rows_grid(self) -> None:
+        """\\vdots を使わず、2 行とも書いてある盤面（ABC490 C の形）"""
+        b = body(page("<var>W</var>\n<var>S_{1,1}S_{1,2}\\ldots S_{1,W}</var>\n<var>S_{2,1}S_{2,2}\\ldots S_{2,W}</var>\n",
+                      ["<var>1 \\leq W \\leq 2 \\times 10^5</var>", "<var>W</var> は整数",
+                       "<var>S_{i,j}</var> は <code>.</code> または <code>#</code> <var>(1 \\leq i \\leq 2, 1 \\leq j \\leq W)</var>"]))
+        self.assertNotIn("TODO", b)
+        self.assertIn("W = size(1, 2*10**5)", b)
+        self.assertIn("S = grid(2, W, '.#')", b)
+
+    def test_conditions_are_satisfied(self) -> None:
+        b = body(page("<var>N</var> <var>M</var>\n<var>A_1</var> <var>\\ldots</var> <var>A_N</var>\n<var>P_1</var> <var>\\ldots</var> <var>P_N</var>\n"
+                      "<var>U_1</var> <var>V_1</var>\n<var>\\vdots</var>\n<var>U_M</var> <var>V_M</var>\n",
+                      ["<var>2 \\leq N \\leq 10^5</var>", "<var>1 \\leq M \\leq 10^5</var>", "<var>-10^9 \\leq A_i \\leq 10^9</var>",
+                       "<var>A_i \\neq 0</var>", "<var>A_i</var> は相異なる", "<var>(P_1,\\dots,P_N)</var> は <var>(1,\\dots,N)</var> の順列",
+                       "<var>1 \\leq U_i, V_i \\leq N</var> <var>(1 \\leq i \\leq M)</var>", "<var>U_i \\neq V_i</var>"]))
+        self.assertNotIn("TODO", b)
+        for out in run_gen(b, range(30)):
+            rows = [list(map(int, x.split())) for x in out.strip().split("\n")]
+            n, m = rows[0]
+            self.assertTrue(len(set(rows[1])) == n and 0 not in rows[1])
+            self.assertEqual(sorted(rows[2]), list(range(1, n + 1)))
+            self.assertEqual(len(rows), m + 3)
+            self.assertTrue(all(u != v and 1 <= min(u, v) and max(u, v) <= n for u, v in rows[3:]))
+
+    def test_queries_with_kinds(self) -> None:
+        html = page("<var>N</var> <var>Q</var>\n<var>\\mathrm{query}_1</var>\n<var>\\vdots</var>\n<var>\\mathrm{query}_Q</var>\n",
+                    ["<var>1 \\leq N, Q \\leq 10^5</var>", "種類 <var>1</var> のクエリにおいて、<var>1 \\leq l \\leq r \\leq N</var>"])
+        html = html.replace("<h3>出力</h3>", "<p>次の形式</p><pre><var>1</var> <var>l</var> <var>r</var>\n</pre><pre><var>2</var>\n</pre><h3>出力</h3>")
+        b = body(html)
+        self.assertNotIn("TODO", b)
+        for out in run_gen(b, range(30)):
+            rows = [list(map(int, x.split())) for x in out.strip().split("\n")]
+            n, q = rows[0]
+            self.assertEqual(len(rows) - 1, q)
+            self.assertTrue(all(r == [2] or (r[0] == 1 and 1 <= r[1] <= r[2] <= n) for r in rows[1:]))
+
+
+SECRETS = ("kawa_secret_name", "csrf+secret/token=")
+
+
+def print_page(contest: str = "abc999") -> str:
+    """tasks_print と同じ形（B と C が 1 ページに入っている）。ログイン中のソースにある値も入れておく"""
+    b = page("<var>N</var>\n", ["<var>1 \\leq N \\leq 100</var>"])
+    c = page("<var>S</var>\n", ["<var>S</var> は <code>o</code> と <code>x</code> からなる長さ <var>1</var> 以上 <var>9</var> 以下の文字列"])
+    head = (f'<!DOCTYPE html><html><script>var contestScreenName = "{contest}";var userScreenName = "{SECRETS[0]}";'
+            f'var csrfToken = "{SECRETS[1]}"</script>')
+    return (head + f'<span class="h2">B - Beta</span>{b}<span class="h2">C - Gamma &amp; Co</span>{c}</html>').replace("\n", "\r\n")
+
+
+class FromHtmlTest(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory(dir=REPO_ROOT / "contest")
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        for label in "BC":
+            (self.dir / f"{label}.cpp").write_text("int main(){}\n")
+
+    def run_html(self, html: str, src: str = "C.cpp") -> subprocess.CompletedProcess[str]:
+        return subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "gen-init"), "--html", "-", str(self.dir / src)],
+                              input=html, capture_output=True, text=True)
+
+    def test_makes_every_problem_and_keeps_no_login_info(self) -> None:
+        r = self.run_html(print_page())
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["B.cpp", "B.gen.py", "C.cpp", "C.gen.py"])
+        self.assertIn("N = val(1, 100)", (self.dir / "B.gen.py").read_text())
+        self.assertIn("S = string(size(1, 9), 'ox')", (self.dir / "C.gen.py").read_text())
+        written = "".join(p.read_text() for p in self.dir.iterdir()) + r.stdout + r.stderr
+        for secret in SECRETS:
+            self.assertNotIn(secret, written)
+        self.assertNotIn("<html", written)
+
+    def test_does_not_overwrite(self) -> None:
+        (self.dir / "C.gen.py").write_text("print(1)\n")
+        r = self.run_html(print_page())
+        self.assertIn("C.gen.py は既にある", r.stdout)
+        self.assertEqual((self.dir / "C.gen.py").read_text(), "print(1)\n")
+
+    def test_rejects_other_text_and_other_contest(self) -> None:
+        r = self.run_html("C - Gamma\n問題文 …")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("ソース", r.stderr)
+        (self.dir / "C.cpp").write_text("// https://atcoder.jp/contests/abc998/tasks/abc998_c\nint main(){}\n")
+        r = self.run_html(print_page())
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("abc998", r.stderr)
+        self.assertFalse((self.dir / "C.gen.py").exists())
+
+
 class StressTest(unittest.TestCase):
     def test_finds_wrong_answer_and_saves_case(self) -> None:
         with tempfile.TemporaryDirectory(dir=REPO_ROOT / "practice") as d:
