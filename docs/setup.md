@@ -49,6 +49,8 @@ cd tools/vscode-atcoder && npm version patch --no-git-tag-version && cd -
 ./scripts/install-extension.sh
 ```
 
+入れる先は、VS Code のプロファイル「Atcoder」（または「AtCoder」）。どちらも無ければ既定のプロファイルに入る。別のプロファイルに入れるときは `./scripts/install-extension.sh --profile 名前` とする。どこに入れたかは最後に表示される。
+
 その後 **Developer: Reload Window** を実行する。同じバージョンのまま上書きすると、アイコンなどが VS Code のキャッシュで古いまま表示されることがある。
 
 ## 困ったとき
@@ -56,6 +58,7 @@ cd tools/vscode-atcoder && npm version patch --no-git-tag-version && cd -
 | 症状 | 対処 |
 | --- | --- |
 | 左端に AC アイコンが出ない | **Developer: Reload Window** を実行する。それでも出なければ `./scripts/install-extension.sh` を実行する |
+| 入れ直してもボタンが古いまま | 使っているプロファイルと、`./scripts/install-extension.sh` の最後に出る入れた先が同じか確かめる。違えば `--profile 名前` を付けて入れ直す |
 | アイコンや見た目が更新されない | 上の「サイドバー拡張を更新する」の手順でバージョンを上げて入れ直す |
 | `g++-15` / `oj` が見つからない | `./scripts/setup-mac.sh` を実行する |
 | `oj` が `No module named 'distutils'` で落ちる | `uv tool install --force online-judge-tools --with setuptools` で入れ直す |
