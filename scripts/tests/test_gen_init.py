@@ -132,6 +132,52 @@ class GenInitTest(unittest.TestCase):
             self.assertEqual(len(rows), m + 3)
             self.assertTrue(all(u != v and 1 <= min(u, v) and max(u, v) <= n for u, v in rows[3:]))
 
+    def test_lengths_of_several_strings(self) -> None:
+        b = body(page("<var>S</var>\n<var>T</var>\n", ["<var>S, T</var> は英小文字からなる文字列", "<var>S, T</var> の長さは <var>1</var> 以上 <var>10</var> 以下"]))
+        self.assertNotIn("TODO", b)
+        self.assertEqual(b.count("string(size(1, 10), 'abc')"), 2)
+
+    def test_digits_below_base_and_hint(self) -> None:
+        """ABC491 C の形: 使う数字が B で決まる。「0 以外を含む」は直し方を付けて TODO に残す"""
+        b = body(page("<var>S</var>\n<var>B</var>\n",
+                      ["<var>S</var> の長さは <var>2</var> 以上 <var>8</var> 以下", "<var>2 \\leq B \\leq 9</var>",
+                       "<var>S</var> は <var>0</var> 以上 <var>B - 1</var> 以下の数字のみからなる文字列",
+                       "<var>S</var> は <var>0</var> 以外の数字を少なくとも <var>1</var> つ含む", "<var>B</var> は整数"]))
+        fix = "assert set(S) != {'0'}"
+        self.assertEqual(b.count("#   - "), 1)
+        self.assertIn(f"#     直し方: {fix}\n", b)
+        for out in run_gen(b, range(60)):
+            s, base = out.split()
+            self.assertTrue(2 <= len(s) <= 8 and all(int(c) < int(base) for c in s))
+        compile(fix, "fix", "exec")
+
+    def test_distinct_across_columns(self) -> None:
+        """ABC491 E の形: L_1, R_1, ..., L_N, R_N がすべて異なる（1..2N をちょうど使い切る）"""
+        distinct = "<var>L_1,R_1,L_2,R_2,\\dots,L_N,R_N</var> は全て異なる"
+        rows = "<var>N</var>\n<var>L_1</var> <var>R_1</var>\n<var>\\vdots</var>\n<var>L_N</var> <var>R_N</var>\n"
+        for bound, ordered in (("1\\le L_i&lt; R_i\\le 2N", True), ("1\\le L_i, R_i\\le 2N", False)):
+            b = body(page(rows, ["<var>1\\le N\\le 2\\times 10^5</var>", f"<var>{bound}</var>", distinct]))
+            self.assertNotIn("TODO", b)
+            for out in run_gen(b, range(40)):
+                n, *v = map(int, out.split())
+                self.assertEqual(sorted(v), list(range(1, 2 * n + 1)))
+                self.assertTrue(not ordered or all(x < y for x, y in zip(v[::2], v[1::2])))
+
+    def test_distinct_across_lines_gets_working_hint(self) -> None:
+        b = body(page("<var>N</var>\n<var>A_1</var> <var>\\dots</var> <var>A_N</var>\n<var>B_1</var> <var>\\dots</var> <var>B_N</var>\n",
+                      ["<var>1 \\leq N \\leq 100</var>", "<var>1 \\leq A_i, B_i \\leq 10^9</var>", "<var>A_1,\\dots,A_N,B_1,\\dots,B_N</var> は相異なる"]))
+        fix = re.search(r"直し方: (pool = .*)", b)
+        self.assertIsNotNone(fix, b)
+        for out in run_gen(b.replace("\nprint(", f"\n{fix[1]}\nprint(", 1), range(40)):
+            v = out.split()[1:]
+            self.assertEqual(len(set(v)), len(v))
+
+    def test_partly_read_constraints_are_reported(self) -> None:
+        b = body(page("<var>N</var> <var>M</var>\n", ["<var>1 \\leq N, M \\leq 10</var>", "<var>N</var> は <var>M</var> の倍数である整数",
+                                                    "<var>N, M</var> は整数"]))
+        self.assertIn("#   - N は M の倍数である整数", b)
+        self.assertNotIn("N, M は整数", b)
+
     def test_queries_with_kinds(self) -> None:
         html = page("<var>N</var> <var>Q</var>\n<var>\\mathrm{query}_1</var>\n<var>\\vdots</var>\n<var>\\mathrm{query}_Q</var>\n",
                     ["<var>1 \\leq N, Q \\leq 10^5</var>", "種類 <var>1</var> のクエリにおいて、<var>1 \\leq l \\leq r \\leq N</var>"])

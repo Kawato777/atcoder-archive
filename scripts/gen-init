@@ -306,7 +306,7 @@ def py_name(name: str) -> str:
 
 
 RESERVED = {"rnd", "edge", "size", "near", "val", "shapes", "shaped", "arr", "distinct", "perm", "string", "grid", "tree",
-            "fix", "uniq", "random", "sys", "len", "set", "zip", "sorted", "SMALL", "kind", "edges",
+            "fix", "uniq", "pool", "random", "sys", "len", "set", "zip", "sorted", "SMALL", "kind", "edges",
             "print", "range", "min", "max", "SIZE_MAX", "i", "j", "k", "row", "rows"}
 
 
@@ -366,6 +366,7 @@ class Var:
     his: list[str] = field(default_factory=list)
     kind: str = "int"  # int / string / char
     chars: str | None = None
+    digits: tuple[str, str] | None = None  # 使う数字の範囲が変数で決まる（0 以上 B-1 以下）ときの Python 式
     len_lo: str | None = None
     len_hi: str | None = None
     is_size: bool = False
@@ -373,6 +374,14 @@ class Var:
     order: str | None = None  # uniq（相異なる）/ near（隣どうしが異なる）/ up（広義の昇順）/ strict（狭義の昇順）
     few: bool = False  # テストケースの個数
     order_text: str = ""  # perm / order の、問題文の書き方
+
+
+@dataclass
+class Hint:
+    """反映できなかった制約の直し方。names がすべて 1 行に並ぶ変数（配列でない）のときだけ出す"""
+
+    names: list[str]  # Python 名
+    code: str
 
 
 @dataclass
@@ -391,6 +400,8 @@ class Model:
         self.done: list[str] = []  # 値の作り方に反映した制約（上下限以外）
         self.conds: list[Cond] = []
         self.pairs: list[tuple[str, list[str]]] = []  # (R_i, C_i) は相異なる
+        self.joint: list[tuple[str, list[str]]] = []  # L_1, R_1, ..., L_N, R_N は（配列をまたいで）すべて異なる
+        self.hints: dict[str, Hint] = {}  # 制約の文 -> 直し方
         self.is_tree = False
         self.graph_text = ""
         self.simple_text = ""  # 単純グラフという条件の書き方
@@ -439,8 +450,49 @@ def parse_constraints(model: Model, items: list[str]) -> None:
         else:
             handled = parse_text_constraint(model, item, text, full, tex_parts, codes)
         # 個数は小さくするので、「N の総和は 2*10^5 以下」は必ず満たす
-        if not handled and not re.search(r"整数|^\s*$|総和は.*以下", text):
+        if not handled and not only_integer(item) and not re.search(r"^\s*$|総和は.*以下", text):
             model.notes.append(full)
+        if (hint := hint_of(item, to_relation_text(tex_parts[0]) if whole_var else None)) is not None:
+            model.hints[full] = hint
+
+
+def mark_vars(item: str) -> str:
+    """<var> の中身を \\x00 と \\x01 で囲み、ほかのタグを取る"""
+    return html.unescape(re.sub(r"<[^>]+>", "", re.sub(r"<var>(.*?)</var>", "\x00\\1\x01", item))).strip()
+
+
+def only_integer(item: str) -> bool:
+    """「N, M は整数」「入力はすべて整数」か（「A は B の倍数である整数」などは違う）"""
+    subject, _, rest = mark_vars(item).partition("は")
+    return "整数" in subject + rest and "\x00" not in rest and not re.search(r"倍数|約数|素数|平方|偶数|奇数", rest)
+
+
+def hint_of(item: str, rel: str | None) -> Hint | None:
+    """決まった書き方の制約だけ、満たさない入力を捨てる assert を作る。当てはまらなければ None"""
+    if rel is not None:  # 変数だけの不等式（H*W <= 10 など）
+        tokens = re.split(r"(<=|<|!=|>=|>)", rel)
+        parts = [expr_to_py(x) for x in tokens[0::2]]
+        if len(parts) < 2 or "/" in rel or any(not x or "@" in x for x in parts):
+            return None
+        code = "".join(f" {t} " if i % 2 else parts[i // 2] or "" for i, t in enumerate(tokens))
+        return Hint(sorted(set().union(*(names_in(x or "") for x in parts))), f"assert {code}")
+    marked = mark_vars(re.sub(r"<code>(.)</code>", "\x02\\1\x03", item))
+    name, num = rf"\x00\s*({NAME})\s*\x01", r"\x00\s*(\d+)\s*\x01"
+    m = re.fullmatch(rf"{name}\s*は、?\s*\x00\s*(\d)\s*\x01\s*以外の(?:数字|文字)を(?:少なくとも\s*\x001\x01\s*(?:つ|個|文字)|\x001\x01\s*(?:つ|個|文字)以上)\s*含む。?", marked)
+    if m:
+        return Hint([py_name(m[1])], f"assert set({py_name(m[1])}) != {{{m[2]!r}}}")
+    m = (re.fullmatch(rf"{name}\s*(?:に)?は、?\s*\x02(.)\x03\s*[がを]\s*(?:少なくとも\s*{num}\s*(?:つ|個|文字)|{num}\s*(?:つ|個|文字)以上)\s*(?:含む|含まれる)。?", marked))
+    if m:
+        return Hint([py_name(m[1])], f"assert {py_name(m[1])}.count({m[2]!r}) >= {m[3] or m[4]}")
+    m = re.fullmatch(rf"{name}\s*は、?\s*\x00\s*({NAME}|[1-9]\d*)\s*\x01\s*の倍数(?:である)?。?", marked)
+    if m:
+        y = m[2] if m[2].isdigit() else py_name(m[2])
+        return Hint([py_name(m[1])] + ([] if y.isdigit() else [y]), f"assert {py_name(m[1])} % {y} == 0")
+    m = re.fullmatch(r"\x00([^\x01]*)\x01(.*)", marked)
+    if m and DISTINCT.match(m[2]) and (names := split_names(normalize_tex(m[1]).replace(" ", ""))) and len(names) > 1:
+        py = [py_name(n) for n in names]
+        return Hint(py, f"assert len({{{', '.join(py)}}}) == {len(py)}") if len(set(py)) == len(py) else None
+    return None
 
 
 def split_names(part: str) -> list[str] | None:
@@ -550,6 +602,7 @@ def parse_relation(model: Model, rel: str, text: str) -> bool:
             model.var(x).his.append(top)
         return True
     found = False
+    read: set[int] = set()  # 読めた不等号の番号
     for k, part in enumerate(parts):
         names = split_names(part)
         if names is None:
@@ -567,6 +620,7 @@ def parse_relation(model: Model, rel: str, text: str) -> bool:
                         w = model.var(other)
                         model.conds.append(Cond(f"{rel} の大小関係（要素どうし）", [v.name, w.name], f"{v.name} {ops[k]} {w.name}"))
                     found = True
+                    read.add(k)
             if loop is None:  # 1 <= c_i <= M: 配列の要素との関係は、その外側の定数で代える
                 inner = [j for j, x in enumerate(parts) if j != k and any(loop_subscript(y) for y in split_names(x) or [])]
                 outer = [j for j in range(k) if j not in inner]
@@ -577,11 +631,15 @@ def parse_relation(model: Model, rel: str, text: str) -> bool:
                 if e is not None and len(split_names(parts[k - 1]) or []) <= 1 and (loop or "@" not in e):
                     v.los.append(e if ops[k - 1] == "<=" else f"{e}+1")
                     found = True
+                    read.add(k - 1)
             if k + 1 < len(parts):
                 e = expr_to_py(parts[k + 1], loop)
                 if e is not None and len(split_names(parts[k + 1]) or []) <= 1 and (loop or "@" not in e):
                     v.his.append(e if ops[k] == "<=" else f"{e}-1")
                     found = True
+                    read.add(k)
+    if found and len(read) < len(ops):  # 一部しか読めなかったことを黙っていない
+        model.notes.append(text)
     return found
 
 
@@ -599,7 +657,7 @@ def parse_text_constraint(model: Model, item: str, text: str, full: str, tex_par
     if not tex_parts:
         return False
     subject = normalize_tex(tex_parts[0])
-    marked = html.unescape(re.sub(r"<[^>]+>", "", re.sub(r"<var>(.*?)</var>", "\x00\\1\x01", item))).strip()
+    marked = mark_vars(item)
 
     m = re.fullmatch(r"\x00([^\x01]*)\x01\s*は、?\s*\x00([^\x01]*)\x01\s*以上\s*\x00([^\x01]*)\x01\s*以下の(整数|偶数|奇数)", marked)
     if m:  # Q は 1 以上 2*10^5 以下の整数
@@ -607,9 +665,10 @@ def parse_text_constraint(model: Model, item: str, text: str, full: str, tex_par
     m = re.fullmatch(r"\x00([^\x01]*)\x01\s*は、?\s*\x00([^\x01]*)\x01\s*を満たす(整数|偶数|奇数)", marked)
     if m:  # N は 1 <= N <= 100 を満たす整数
         return parse_relation(model, to_relation_text(m[2]), full) and parity(model, subject, m[3], full)
-    m = re.fullmatch(r"\x00(\w+)\x01\s*の長さは、?\s*\x00([^\x01]*)\x01\s*以上\s*\x00([^\x01]*)\x01\s*以下", marked)
-    if m:  # S の長さは 1 以上 10 以下
-        return parse_relation(model, to_relation_text(f"{m[2]} \\leq |{m[1]}| \\leq {m[3]}"), full)
+    m = re.fullmatch(r"\x00([\w\s,]+)\x01\s*の長さは、?\s*(?:(?:それぞれ|いずれも|ともに)\s*)?\x00([^\x01]*)\x01\s*以上\s*\x00([^\x01]*)\x01\s*以下", marked)
+    if m:  # S の長さは 1 以上 10 以下、S_1, S_2 の長さは 1 以上 10 以下
+        names = ",".join(f"|{x.strip()}|" for x in m[1].split(","))
+        return parse_relation(model, to_relation_text(f"{m[2]} \\leq {names} \\leq {m[3]}"), full)
     if re.search(r"(タイプ|種類).*(いずれか|どちらか)", text):
         return True
     m = re.fullmatch(r"\x00[^\x01]*\x01\s*は(偶数|奇数)", marked)
@@ -630,6 +689,9 @@ def parse_text_constraint(model: Model, item: str, text: str, full: str, tex_par
         if len(bases) == 2 and subject.startswith("("):
             model.pairs.append((full, [model.var(f"{b}_i").name for b in bases]))
             return True
+        if len(bases) > 1 and re.search(r"\\[lc]?dots|\.\.\.|…", subject):  # L_1, R_1, ..., L_N, R_N
+            model.joint.append((full, [model.var(f"{b}_i").name for b in bases]))
+            return True
         return False
 
     names = [n.strip() for n in split_top(subject)]
@@ -649,9 +711,20 @@ def parse_text_constraint(model: Model, item: str, text: str, full: str, tex_par
     if re.search(r"含まれる|含む|現れる", text):  # 「S には 1 が 1 つ以上含まれる」は文字の種類の話ではない
         return False
     lo, hi = string_length(marked) if is_string else (None, None)
+    span = digit_range(marked) if "数字" in text else None
+    digits = None
+    if span is not None:  # 0 以上 B-1 以下の数字
+        a, b = const_value(span[0]), const_value(span[1])
+        if a is not None and b is not None and 0 <= a <= b <= 9:
+            chars = "0123456789"[a : b + 1][:3]
+        else:
+            digits = span
+    values = len([x for x in tex_parts[1:] if x.strip() and not is_range(x)]) - len(re.findall(r"\x00\s*1\s*\x01\s*文字(?!以)", marked))  # 「英小文字 1 文字」
+    if values > (2 if span else 0) + (0 if lo is None and hi is None else 1 if lo == hi else 2) or any(len(c) > 1 for c in codes):
+        model.notes.append(full)  # 読まなかった値が残っている
     for name in names:
         v = model.var(name)
-        v.chars = chars
+        v.chars, v.digits = chars, digits
         v.kind = "string" if is_string else "char"
         if lo is not None or hi is not None:
             v.len_lo, v.len_hi = lo, hi
@@ -665,6 +738,15 @@ def parity(model: Model, subject: str, word: str, text: str) -> bool:
         v = model.var(subject)
         model.conds.append(Cond(text, [v.name], f"{v.name} % 2 == {int(word == '奇数')}"))
     return True
+
+
+def digit_range(marked: str) -> tuple[str, str] | None:
+    """「0 以上 B-1 以下の数字」の両端（長さの範囲は読まない）"""
+    m = re.search(r"(長さ\s*[がは]?\s*)?\x00([^\x01]*)\x01\s*以上\s*\x00([^\x01]*)\x01\s*以下の数字", marked)
+    if m is None or m[1]:
+        return None
+    lo, hi = expr_to_py(to_relation_text(m[2])), expr_to_py(to_relation_text(m[3]))
+    return None if lo is None or hi is None or "@" in lo + hi else (lo, hi)
 
 
 def string_length(marked: str) -> tuple[str | None, str | None]:
@@ -839,14 +921,21 @@ def build_body(items: list[Item], model: Model, source: str) -> str:
     gen, out = emit(items, model, r)
 
     # 使わずに残った条件（入力形式に出てこない変数のものなど）は手で直す側に回す
-    left = [c.text for c in model.conds] + [t for t, _ in model.pairs] + [model.simple_text]
+    left = [c.text for c in model.conds] + [t for t, _ in model.pairs + model.joint] + [model.simple_text]
+    for text, names in model.joint:
+        if (code := uniq_hint(r, [model.vars[n] for n in names], arrays_in(items))) is not None:
+            model.hints[text] = Hint([], code)
+    scalars = {model.var(n).name for n in all_scalars(items)}
     left += [v.order_text for v in model.vars.values()] + [model.graph_text if model.is_tree else ""]
     lines = [f"# ---- ここから問題ごと（scripts/gen-init が {source} の入力形式と制約から生成）----"]
     notes = list(dict.fromkeys(t for t in r.todos + model.notes + left if t))
     done = [t for t in dict.fromkeys(model.done) if t not in notes]
     if notes:
         lines.append("# TODO: 次は自動では反映していない。必要なら直すか、出力の前に assert で条件を書く（満たさない入力は捨てられる）")
-        lines += [f"#   - {t}" for t in notes]
+        for t in notes:
+            hint = model.hints.get(t)
+            usable = hint is not None and set(hint.names) <= scalars
+            lines += [f"#   - {t}", f"#     直し方: {hint.code if hint and usable else '自分で書く（決まった型に当てはまらない）'}"]
     if done:
         lines.append("# 次の条件は反映してある")
         lines += [f"#   - {t}" for t in done]
@@ -854,11 +943,64 @@ def build_body(items: list[Item], model: Model, source: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def all_scalars(items: list[Item]) -> list[str]:
+    return scalar_order(items) + [n for it in items for form in it.forms for n in all_scalars(form)]
+
+
+def arrays_in(items: list[Item]) -> set[str]:
+    own = {py_name(n) for it in items if it.kind in ("array", "rows") for n in it.names}
+    return own.union(*(arrays_in(form) for it in items for form in it.forms))
+
+
+def uniq_hint(r: Resolver, vs: list[Var], arrays: set[str]) -> str | None:
+    """別々の行に並ぶ配列をまたいで「すべて異なる」ときの直し方（上下限が同じ 2 つの配列だけ）"""
+    bounds = {(r.bound(v, "lo", set()), r.bound(v, "hi", set())) for v in vs}
+    lo, hi = next(iter(bounds))
+    if len(vs) != 2 or len(bounds) > 1 or lo is None or hi is None or not {v.name for v in vs} <= arrays or any(v.order for v in vs):
+        return None
+    a, b = vs[0].name, vs[1].name
+    return f"pool = uniq({a} + {b}, {lo}, {hi}); {a}, {b} = pool[:len({a})], pool[len({a}):]"
+
+
+def joint_rows(model: Model, r: Resolver, vs: list[Var], n: str) -> tuple[list[str], set[str]]:
+    """同じ行に並ぶ配列をまたいで「すべて異なる」なら、まとめて重複なしに選ぶ -> (行, 作った変数)"""
+    for text, names in model.joint:
+        group = [v for v in vs if v.name in names]
+        conds = [c for c in model.conds if set(c.names) & set(names)]
+        bounds = {v.name: (r.bound(v, "lo", {"i"}), r.bound(v, "hi", {"i"})) for v in group}
+        if len(group) != len(names) or any(v.kind != "int" or v.order or v.perm for v in group):
+            continue
+        if any(e is None or "i" in names_in(e) for b in bounds.values() for e in b):
+            continue
+        k, tail = len(names), []
+        if conds:  # L_i < R_i は、小さいほうを L にする
+            order = {re.sub(r"<=", "<", c.expr) for c in conds}
+            m = re.fullmatch(r"(\w+) < (\w+)", next(iter(order)))
+            if k != 2 or len(order) != 1 or m is None or {m[1], m[2]} != set(names):
+                continue
+            x, y = m[1], m[2]
+            (lo, x_hi), (y_lo, hi) = bounds[x], bounds[y]
+            made = [f"{x} = [min(pool[2*i:2*i + 2]) for i in range({n})]", f"{y} = [max(pool[2*i:2*i + 2]) for i in range({n})]"]
+            tail = [f"assert max({x}) <= {x_hi} and min({y}) >= {y_lo}"]
+        else:
+            if len(set(bounds.values())) != 1:
+                continue
+            lo, hi = bounds[names[0]]
+            made = [f"{v} = pool[{j}*({n}):{j + 1}*({n})]" for j, v in enumerate(names)]
+        near_hi = f"min({hi}, {lo} + {2 * k}*({n}))"  # ふだんは狭い範囲、1/10 で制約いっぱいから選ぶ
+        wide = hi if (const_value(lo or "") or 0) < 0 else f"{hi} if not SMALL and random.random() < 0.1 else {near_hi}"
+        model.joint = [j for j in model.joint if j[0] != text]
+        model.conds = [c for c in model.conds if c not in conds]
+        model.done += [text] + [c.text for c in conds]
+        return [f"pool = distinct({k}*({n}), {lo}, {wide})"] + made + tail, set(names)
+    return [], set()
+
+
 def emit(items: list[Item], model: Model, r: Resolver) -> tuple[list[str], list[str]]:
     """(値を作る行, 出力する行)"""
     gen: list[str] = []
     out: list[str] = []
-    for name in scalar_order(items):
+    for name in after_digits(scalar_order(items), model):
         v = model.var(name)
         gen.append(f"{v.name} = {r.value_expr(v)}")
         r.defined.add(v.name)
@@ -875,7 +1017,7 @@ def emit(items: list[Item], model: Model, r: Resolver) -> tuple[list[str], list[
                 out.append(f"# TODO: {it.names[0]} を出力する")
                 continue
             if it.kind == "line":  # S_1S_2...S_N（空白なし）
-                gen.append(f"{v.name} = string({count_expr(it.start, it.end)}, {v.chars or '01'!r})")
+                gen.append(f"{v.name} = string({count_expr(it.start, it.end)}, {r.chars_expr(v, '01')})")
                 out.append(f"print({v.name})")
                 continue
             if v.perm:
@@ -903,6 +1045,9 @@ def emit(items: list[Item], model: Model, r: Resolver) -> tuple[list[str], list[
                 vs_new = vs[2:]
             else:
                 vs_new = vs
+            joint, made = joint_rows(model, r, vs_new, n)
+            gen += joint
+            vs_new = [v for v in vs_new if v.name not in made]
             for v in vs_new:
                 gen.append(f"{v.name} = perm({n})" if v.perm else f"{v.name} = [{r.elem_expr(v)} for i in range(1, {n} + 1)]")
                 if v.perm:
@@ -923,7 +1068,7 @@ def emit(items: list[Item], model: Model, r: Resolver) -> tuple[list[str], list[
                 out.append(f"# TODO: {it.raw} の行を出力する")
                 continue
             if it.kind == "grid" or v.kind == "char":
-                gen.append(f"{v.name} = grid({h}, {w}, {v.chars or '.#'!r})")
+                gen.append(f"{v.name} = grid({h}, {w}, {r.chars_expr(v, '.#')})")
                 out.append(f"print(*{v.name}, sep=\"\\n\")")
             else:
                 gen.append(f"{v.name} = [[{r.elem_expr(v)} for _ in range({w})] for _ in range({h})]")
@@ -949,13 +1094,13 @@ def emit_loop(it: Item, n: str, model: Model, r: Resolver) -> list[str]:
     """クエリやテストケース: 1 件ずつ値を作りながら出力する"""
     out = [f"for i in range(1, {n} + 1):"]
     before = set(r.defined)
-    conds, pairs, tree_, simple = list(model.conds), list(model.pairs), model.is_tree, model.simple_text
+    conds, pairs, joint, tree_, simple = list(model.conds), list(model.pairs), list(model.joint), model.is_tree, model.simple_text
     if len(it.forms) > 1:
         out.append(f"    kind = rnd(1, {len(it.forms)})")
     for k, form in enumerate(it.forms, 1):
         # 条件は種類ごとに使う（最後の種類まで残ったものだけを TODO に回す）
-        keep = (list(model.conds), list(model.pairs))
-        model.conds, model.pairs, model.is_tree, model.simple_text = list(conds), list(pairs), tree_, simple
+        keep = (list(model.conds), list(model.pairs), list(model.joint))
+        model.conds, model.pairs, model.joint, model.is_tree, model.simple_text = list(conds), list(pairs), list(joint), tree_, simple
         gen, body = emit(form, model, r)
         r.defined = set(before)
         if len(it.forms) > 1:
@@ -964,6 +1109,7 @@ def emit_loop(it: Item, n: str, model: Model, r: Resolver) -> list[str]:
         if k > 1:
             model.conds = [c for c in model.conds if c in keep[0]]
             model.pairs = [c for c in model.pairs if c in keep[1]]
+            model.joint = [c for c in model.joint if c in keep[2]]
     return out
 
 
@@ -1058,6 +1204,12 @@ def mark_sizes(items: list[Item], model: Model) -> None:
             model.vars[name].is_size = True
 
 
+def after_digits(names: list[str], model: Model) -> list[str]:
+    """使う数字の範囲を決める変数（B）を、それを使う文字列（S）より先に作る"""
+    late = [n for n in names if (d := model.var(n).digits) and (names_in(d[0]) | names_in(d[1])) & {model.var(x).name for x in names}]
+    return [n for n in names if n not in late] + late
+
+
 def scalar_order(items: list[Item]) -> list[str]:
     names: list[str] = []
     for it in items:
@@ -1116,7 +1268,7 @@ class Resolver:
         if v.kind == "string":
             return self.string_expr(v)
         if v.kind == "char":
-            return f"random.choice({v.chars or 'ab'!r})"
+            return f"random.choice({self.chars_expr(v, 'ab')})"
         lo, hi = self.bound(v, "lo", set()), self.bound(v, "hi", set())
         if lo is None or hi is None:
             self.todos.append(f"{v.name} の{'下限' if lo is None else '上限'}を読めなかったので仮の値にした")
@@ -1130,7 +1282,7 @@ class Resolver:
         if v.kind == "string":
             return self.string_expr(v)
         if v.kind == "char":
-            return f"random.choice({v.chars or 'ab'!r})"
+            return f"random.choice({self.chars_expr(v, 'ab')})"
         lo, hi = self.bound(v, "lo", {"i"}), self.bound(v, "hi", {"i"})
         if lo is None or hi is None:
             self.todos.append(f"{v.name}_i の{'下限' if lo is None else '上限'}を読めなかったので仮の値にした")
@@ -1149,7 +1301,16 @@ class Resolver:
             length = f"size({lo or '1'}, {hi or 'SIZE_MAX'})"
         if v.chars is None:
             self.todos.append(f"{v.name} に使う文字を読めなかったので 'ab' にした")
-        return f"string({length}, {v.chars or 'ab'!r})"
+        return f"string({length}, {self.chars_expr(v, 'ab')})"
+
+    def chars_expr(self, v: Var, default: str) -> str:
+        if v.digits is None:
+            return repr(v.chars or default)
+        lo, hi = v.digits
+        if not names_in(lo) | names_in(hi) <= self.defined:
+            self.todos.append(f"{v.name} に使う数字の範囲（{lo} 以上 {hi} 以下）を反映できなかった")
+            return repr(v.chars or default)
+        return f"'0123456789'[{lo}:{hi}+1]"
 
 
 def generate_body(url: str) -> str:

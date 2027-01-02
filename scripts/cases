@@ -93,8 +93,9 @@ def check_gen(gen: Path) -> list[str]:
     todo = re.findall(r"^(?!#   - )(?!# TODO: 次は).*# TODO: (.*)$", text, re.M)
     if todo:
         raise CasesError(f"{gen.name} に手で書く行が残っています（{todo[0]}）。書いて # TODO を消してから、もう一度押してください")
-    m = re.search(r"^# TODO: 次は.*\n((?:#   - .*\n)+)", text, re.M)
-    return [line[len("#   - "):] for line in m[1].splitlines()] if m else []
+    m = re.search(r"^# TODO: 次は.*\n((?:#   - .*\n(?:#     直し方: .*\n)?)+)", text, re.M)
+    found = re.findall(r"^#   - (.*)\n(?:#     (直し方: .*)\n)?", m[1], re.M) if m else []
+    return [f"{note}（{fix}）" if fix else note for note, fix in found]
 
 
 def make_inputs(gen: Path, batch: int) -> list[str]:

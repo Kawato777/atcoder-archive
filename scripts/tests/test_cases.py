@@ -98,7 +98,13 @@ class CasesTest(unittest.TestCase):
     def test_reports_constraints_left_out(self) -> None:
         html = ARRAY.replace("</ul>", "<li>答えがちょうど <var>1</var> つに決まる</li></ul>")
         (self.dir / "C.gen.py").write_text(gi.GEN_HEADER + gi.body_from_html(html, "test"))
-        self.assertEqual(self.run_cases()["notes"], ["答えがちょうど 1 つに決まる"])
+        self.assertEqual(self.run_cases()["notes"],
+                         ["答えがちょうど 1 つに決まる（直し方: 自分で書く（決まった型に当てはまらない））"])
+
+    def test_old_gen_without_fixes_still_reports(self) -> None:
+        text = gi.GEN_HEADER + "# TODO: 次は自動では反映していない\n#   - 条件1\n#   - 条件2\nprint(1)\n"
+        (self.dir / "C.gen.py").write_text(text)
+        self.assertEqual(cases.check_gen(self.dir / "C.gen.py"), ["条件1", "条件2"])
 
 
 if __name__ == "__main__":
