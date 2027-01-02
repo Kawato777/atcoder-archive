@@ -11,6 +11,7 @@ import contextlib
 import importlib.machinery
 import importlib.util
 import io
+import re
 import subprocess
 import sys
 import tempfile
@@ -156,6 +157,17 @@ def print_page(contest: str = "abc999") -> str:
     return (head + f'<span class="h2">B - Beta</span>{b}<span class="h2">C - Gamma &amp; Co</span>{c}</html>').replace("\n", "\r\n")
 
 
+def rendered(page: str, contest: str = "abc999") -> str:
+    """ブラウザが描画した後の <body>（数式が KaTeX になり、lang-ja に style が付き、<head> が無い）"""
+    def katex(m: re.Match[str]) -> str:
+        return ('<var><span><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics>'
+                f'<mrow><mi>{m[1]}</mi></mrow><annotation encoding="application/x-tex">{m[1]}</annotation></semantics></math></span>'
+                f'<span class="katex-html" aria-hidden="true"><span class="base">{m[1]}</span></span></span></span></var>')
+    inner = re.sub(r"<var>(.*?)</var>", katex, page[page.index('<span class="h2">'):])
+    inner = inner.replace('<span class="lang-ja">', '<span class="lang-ja" style="display: inline;">')
+    return f'<body><a href="/contests/{contest}/tasks_print?lang=ja">日本語</a>{inner}</body>'
+
+
 class FromHtmlTest(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory(dir=REPO_ROOT / "contest")
@@ -178,6 +190,22 @@ class FromHtmlTest(unittest.TestCase):
         for secret in SECRETS:
             self.assertNotIn(secret, written)
         self.assertNotIn("<html", written)
+
+    def test_rendered_html_gives_same_result_as_source(self) -> None:
+        self.assertEqual(self.run_html(print_page()).returncode, 0)
+        gens = [self.dir / f"{label}.gen.py" for label in "BC"]
+        expected = [g.read_text() for g in gens]
+        for g in gens:
+            g.unlink()
+        r = self.run_html(rendered(print_page()))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([g.read_text() for g in gens], expected)
+
+    def test_rendered_html_of_other_contest_is_rejected(self) -> None:
+        (self.dir / "C.cpp").write_text("// https://atcoder.jp/contests/abc998/tasks/abc998_c\nint main(){}\n")
+        r = self.run_html(rendered(print_page()))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("abc998", r.stderr)
 
     def test_does_not_overwrite(self) -> None:
         (self.dir / "C.gen.py").write_text("print(1)\n")

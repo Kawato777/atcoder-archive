@@ -190,10 +190,16 @@ def fetch(url: str, timeout: float = 30) -> str:
         return response.read().decode("utf-8")
 
 
+def undo_katex(page: str) -> str:
+    """ブラウザが描画した後の HTML（開発者ツールからのコピー）の数式を、ソースと同じ <var>TeX</var> に戻す"""
+    return re.sub(r'<var>(?:(?!</var>).)*?<annotation encoding="application/x-tex">(.*?)</annotation>.*?</var>',
+                  r"<var>\1</var>", page, flags=re.S)
+
+
 def japanese_part(page: str) -> str:
     page = page.replace("\r\n", "\n")
-    i = page.find('<span class="lang-ja">')
-    return page[i:] if i >= 0 else page
+    m = re.search(r'<span class="lang-ja"[^>]*>', page)  # 描画後は style が付く
+    return page[m.start():] if m else page
 
 
 def split_problems(page: str) -> dict[str, str]:
@@ -204,7 +210,8 @@ def split_problems(page: str) -> dict[str, str]:
 
 
 def contest_of(page: str) -> str | None:
-    m = re.search(r'contestScreenName = "([\w-]+)"', page) or re.search(r"https://atcoder\.jp/contests/([\w-]+)/tasks", page)
+    m = (re.search(r'contestScreenName = "([\w-]+)"', page) or re.search(r"https://atcoder\.jp/contests/([\w-]+)/tasks", page)
+         or re.search(r'href="/contests/([\w-]+)/tasks', page))  # <body> だけをコピーしたとき
     return m[1] if m else None
 
 
@@ -1239,6 +1246,7 @@ def source_of(src: Path, label: str) -> Path:
 
 def from_html(page: str, src: Path) -> int:
     """貼られた HTML から、.cpp がある問題の gen.py を作る。HTML は保存しない"""
+    page = undo_katex(page)
     problems = split_problems(page)
     if not problems:
         raise SystemExit("エラー: 問題文の HTML ではないようです。問題ページの「ソース」を表示して、全部選んでコピーしてください"
